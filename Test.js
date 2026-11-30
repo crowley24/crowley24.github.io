@@ -15,7 +15,6 @@
      * - Removed tagline and studio entrance animations
      * - Removed heavy blur and brightness animations
      * - Removed unnecessary transitions
-     * - Removed background blur without dark scrim overlay
      * - Added premium cinematic movie logo reveal
      * - Logo animation uses opacity + transform only
      * - Preserved native Lampa background
@@ -62,6 +61,15 @@
     // CLEAR INLINE / LAYER BLUR ON LAMPA BACKGROUND
     // --------------------------------------------------
 
+    function clearElementBlurStyle(el) {
+        if (!el || !el.style) return;
+
+        el.style.setProperty('filter', 'none', 'important');
+        el.style.setProperty('-webkit-filter', 'none', 'important');
+        el.style.setProperty('backdrop-filter', 'none', 'important');
+        el.style.setProperty('-webkit-backdrop-filter', 'none', 'important');
+    }
+
     function clearBackgroundBlur($render) {
         if (window.innerWidth > 480) return;
 
@@ -69,74 +77,68 @@
             '.background',
             '.background__img',
             '.background__canvas',
+            '.background__video',
             '.full-start__background',
             '.full-start-new__bg',
-            '.full-start-new__background'
+            '.full-start-new__background',
+            '.full-start__bg'
         ];
-
-        var nodes = [];
 
         selectors.forEach(function (sel) {
             var found = document.querySelectorAll(sel);
             for (var i = 0; i < found.length; i++) {
-                nodes.push(found[i]);
+                clearElementBlurStyle(found[i]);
             }
         });
 
         if ($render && $render.length) {
-            var activityEl = $render[0];
-            var parent = activityEl.parentElement;
+            var cardRoot = $render[0];
+            clearElementBlurStyle(cardRoot);
 
+            var innerBg = cardRoot.querySelectorAll(
+                'img, canvas, [class*="bg"], [class*="background"], [class*="blur"]'
+            );
+
+            for (var j = 0; j < innerBg.length; j++) {
+                var candidate = innerBg[j];
+                if (
+                    candidate.closest &&
+                    candidate.closest('.full-start-new__right')
+                ) {
+                    continue;
+                }
+                clearElementBlurStyle(candidate);
+            }
+
+            var parent = cardRoot.parentElement;
             if (parent) {
                 var siblings = parent.querySelectorAll(
-                    'img, canvas, [class*="bg"], [class*="background"]'
+                    'img, canvas, [class*="bg"], [class*="background"], [class*="blur"]'
                 );
-                for (var j = 0; j < siblings.length; j++) {
-                    if (!activityEl.contains(siblings[j])) {
-                        nodes.push(siblings[j]);
+                for (var k = 0; k < siblings.length; k++) {
+                    if (!cardRoot.contains(siblings[k])) {
+                        clearElementBlurStyle(siblings[k]);
                     }
                 }
             }
         }
+    }
 
-        for (var k = 0; k < nodes.length; k++) {
-            var el = nodes[k];
-            if (!el || !el.style) continue;
+    function scheduleClearBackgroundBlur($render, renderToken) {
+        clearBackgroundBlur($render);
 
-            if (
-                el.style.filter &&
-                el.style.filter.indexOf('blur') !== -1
-            ) {
-                el.style.setProperty('filter', 'none', 'important');
-            }
-
-            if (
-                el.style.webkitFilter &&
-                el.style.webkitFilter.indexOf('blur') !== -1
-            ) {
-                el.style.setProperty(
-                    '-webkit-filter',
-                    'none',
-                    'important'
-                );
-            }
-
-            if (el.style.backdropFilter) {
-                el.style.setProperty(
-                    'backdrop-filter',
-                    'none',
-                    'important'
-                );
-            }
-
-            if (el.style.webkitBackdropFilter) {
-                el.style.setProperty(
-                    '-webkit-backdrop-filter',
-                    'none',
-                    'important'
-                );
-            }
-        }
+        var delays = [80, 250, 600];
+        delays.forEach(function (ms) {
+            setTimeout(function () {
+                if (
+                    renderToken !== activeRenderToken ||
+                    window.innerWidth > 480
+                ) {
+                    return;
+                }
+                clearBackgroundBlur($render);
+            }, ms);
+        });
     }
 
     // --------------------------------------------------
@@ -775,16 +777,23 @@
         css += 'position:relative!important;';
         css += 'isolation:isolate;';
         css += 'background:transparent!important;';
+        css += 'filter:none!important;';
+        css += '-webkit-filter:none!important;';
+        css += 'backdrop-filter:none!important;';
+        css += '-webkit-backdrop-filter:none!important;';
         css += '}';
 
         css += '.background,';
         css += '.background__img,';
         css += '.background__canvas,';
+        css += '.background__video,';
         css += '.full-start__background,';
         css += '.full-start-new__bg,';
         css += '.full-start-new__background,';
+        css += '.full-start__bg,';
         css += '.full-start-new [class*="bg"],';
-        css += '.full-start-new [class*="background"]{';
+        css += '.full-start-new [class*="background"],';
+        css += '.full-start-new [class*="blur"]{';
         css += 'filter:none!important;';
         css += '-webkit-filter:none!important;';
         css += 'backdrop-filter:none!important;';
@@ -1447,7 +1456,7 @@
                 return;
             }
 
-            clearBackgroundBlur($render);
+            scheduleClearBackgroundBlur($render, renderToken);
 
             // METADATA
 
