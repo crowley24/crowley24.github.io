@@ -15,9 +15,10 @@
      * - Removed tagline and studio entrance animations
      * - Removed heavy blur and brightness animations
      * - Removed unnecessary transitions
+     * - Removed background blur without dark scrim overlay
      * - Added premium cinematic movie logo reveal
      * - Logo animation uses opacity + transform only
-     * - Preserved native Lampa background with smooth gradient scrim
+     * - Preserved native Lampa background
      * - Preserved TMDB logo loading and caching
      * - Preserved studio logos
      * - Preserved metadata and native ratings
@@ -56,6 +57,87 @@
             Lampa.Storage.set(opt.id, opt.default);
         }
     });
+
+    // --------------------------------------------------
+    // CLEAR INLINE / LAYER BLUR ON LAMPA BACKGROUND
+    // --------------------------------------------------
+
+    function clearBackgroundBlur($render) {
+        if (window.innerWidth > 480) return;
+
+        var selectors = [
+            '.background',
+            '.background__img',
+            '.background__canvas',
+            '.full-start__background',
+            '.full-start-new__bg',
+            '.full-start-new__background'
+        ];
+
+        var nodes = [];
+
+        selectors.forEach(function (sel) {
+            var found = document.querySelectorAll(sel);
+            for (var i = 0; i < found.length; i++) {
+                nodes.push(found[i]);
+            }
+        });
+
+        if ($render && $render.length) {
+            var activityEl = $render[0];
+            var parent = activityEl.parentElement;
+
+            if (parent) {
+                var siblings = parent.querySelectorAll(
+                    'img, canvas, [class*="bg"], [class*="background"]'
+                );
+                for (var j = 0; j < siblings.length; j++) {
+                    if (!activityEl.contains(siblings[j])) {
+                        nodes.push(siblings[j]);
+                    }
+                }
+            }
+        }
+
+        for (var k = 0; k < nodes.length; k++) {
+            var el = nodes[k];
+            if (!el || !el.style) continue;
+
+            if (
+                el.style.filter &&
+                el.style.filter.indexOf('blur') !== -1
+            ) {
+                el.style.setProperty('filter', 'none', 'important');
+            }
+
+            if (
+                el.style.webkitFilter &&
+                el.style.webkitFilter.indexOf('blur') !== -1
+            ) {
+                el.style.setProperty(
+                    '-webkit-filter',
+                    'none',
+                    'important'
+                );
+            }
+
+            if (el.style.backdropFilter) {
+                el.style.setProperty(
+                    'backdrop-filter',
+                    'none',
+                    'important'
+                );
+            }
+
+            if (el.style.webkitBackdropFilter) {
+                el.style.setProperty(
+                    '-webkit-backdrop-filter',
+                    'none',
+                    'important'
+                );
+            }
+        }
+    }
 
     // --------------------------------------------------
     // TMDB LOGO LANGUAGE SELECTION
@@ -687,7 +769,7 @@
 
         css += '@media screen and (max-width:480px){';
 
-        // MAIN CARD + SHARP BACKGROUND WITH SMOOTH BOTTOM GRADIENT
+        // MAIN CARD — NO BLUR & NO EXTRA DARK OVERLAY
 
         css += '.full-start-new{';
         css += 'position:relative!important;';
@@ -695,24 +777,18 @@
         css += 'background:transparent!important;';
         css += '}';
 
-        css += '.full-start-new .full-start__background,';
-        css += '.full-start-new .background,';
+        css += '.background,';
+        css += '.background__img,';
+        css += '.background__canvas,';
         css += '.full-start__background,';
-        css += '.background{';
+        css += '.full-start-new__bg,';
+        css += '.full-start-new__background,';
+        css += '.full-start-new [class*="bg"],';
+        css += '.full-start-new [class*="background"]{';
         css += 'filter:none!important;';
         css += '-webkit-filter:none!important;';
         css += 'backdrop-filter:none!important;';
         css += '-webkit-backdrop-filter:none!important;';
-        css += 'transform:none!important;';
-        css += '}';
-
-        css += '.full-start-new:after{';
-        css += 'content:"";';
-        css += 'position:absolute;';
-        css += 'inset:0;';
-        css += 'z-index:1;';
-        css += 'pointer-events:none;';
-        css += 'background:linear-gradient(180deg,rgba(12,12,14,0) 0%,rgba(12,12,14,.14) 36%,rgba(12,12,14,.68) 68%,rgba(12,12,14,.94) 100%);';
         css += '}';
 
         css += '.full-start-new .full-start__reactions,';
@@ -1370,6 +1446,8 @@
             if (!$render || !$render.length) {
                 return;
             }
+
+            clearBackgroundBlur($render);
 
             // METADATA
 
