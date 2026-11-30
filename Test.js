@@ -15,7 +15,7 @@
      * - Removed tagline and studio entrance animations
      * - Removed heavy blur and brightness animations
      * - Removed unnecessary transitions
-     * - Replaced blurred background canvases with crisp artwork on mobile
+     * - Hidden blurred background canvases on mobile without layering extra images
      * - Added premium cinematic movie logo reveal
      * - Logo animation uses opacity + transform only
      * - Preserved TMDB logo loading and caching
@@ -56,77 +56,6 @@
             Lampa.Storage.set(opt.id, opt.default);
         }
     });
-
-    // --------------------------------------------------
-    // CRISP BACKGROUND ARTWORK (REPLACES BLURRED CANVAS)
-    // --------------------------------------------------
-
-    function removeCrispBackground() {
-        var existing = document.getElementById('mi321-crisp-bg');
-        if (existing && existing.parentNode) {
-            existing.parentNode.removeChild(existing);
-        }
-    }
-
-    function applyCrispBackground(movie, renderToken) {
-        removeCrispBackground();
-
-        if (window.innerWidth > 480 || !movie) return;
-
-        var bgContainer = document.querySelector('.background');
-        if (!bgContainer) return;
-
-        var imgPath = movie.backdrop_path || movie.poster_path;
-        if (!imgPath) return;
-
-        var size = movie.backdrop_path ? 'w1280' : 'w780';
-        var imgUrl = '';
-
-        try {
-            if (Lampa.Api && typeof Lampa.Api.img === 'function') {
-                imgUrl = Lampa.Api.img(imgPath, size);
-            } else if (Lampa.TMDB && typeof Lampa.TMDB.image === 'function') {
-                imgUrl = Lampa.TMDB.image('/t/p/' + size + imgPath);
-            }
-        } catch (e) {
-            imgUrl = '';
-        }
-
-        if (!imgUrl) return;
-
-        var img = document.createElement('img');
-        img.id = 'mi321-crisp-bg';
-        img.src = imgUrl;
-        img.alt = '';
-        img.style.cssText = [
-            'position:absolute',
-            'inset:0',
-            'width:100%',
-            'height:100%',
-            'object-fit:cover',
-            'object-position:center top',
-            'pointer-events:none',
-            'z-index:0',
-            'filter:none',
-            '-webkit-filter:none'
-        ].join('!important;') + '!important;';
-
-        img.onload = function () {
-            if (renderToken !== activeRenderToken || window.innerWidth > 480) {
-                removeCrispBackground();
-            }
-        };
-
-        img.onerror = function () {
-            removeCrispBackground();
-        };
-
-        if (getComputedStyle(bgContainer).position === 'static') {
-            bgContainer.style.position = 'relative';
-        }
-
-        bgContainer.appendChild(img);
-    }
 
     // --------------------------------------------------
     // TMDB LOGO LANGUAGE SELECTION
@@ -1401,7 +1330,6 @@
             ) {
                 activeRenderToken++;
                 currentActiveId = null;
-                removeCrispBackground();
                 return;
             }
 
@@ -1431,8 +1359,6 @@
             if (!$render || !$render.length) {
                 return;
             }
-
-            applyCrispBackground(movie, renderToken);
 
             // METADATA
 
