@@ -2,154 +2,277 @@
 (function () {
     'use strict';
 
-    if (window.netflixMobileExperience) return;
-    window.netflixMobileExperience = true;
-
+    const PLUGIN = 'netflix_mobile_experience';
     const STYLE_ID = 'nme-mobile-style';
 
-    // Тільки мобільні пристрої
-    if (!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) return;
+    if (window[PLUGIN]) return;
 
-    const style = document.createElement('style');
-    style.id = STYLE_ID;
+    // Тільки смартфони та планшети
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    if (!isMobile) return;
 
-    style.textContent = `
-        .full-start-new {
-            position: relative;
-            overflow: hidden;
-            background: #080808;
+    window[PLUGIN] = true;
+
+    const CSS = `
+        .nme-active {
+            position: relative !important;
+            background: #080808 !important;
+            overflow: hidden !important;
         }
 
-        .nme-background {
+        .nme-active .nme-visual {
             position: absolute;
-            inset: 0;
-            width: 100%;
-            height: 100%;
-            z-index: 0;
-            overflow: hidden;
+            z-index: 1;
+            inset: 0 0 auto 0;
+            height: 78vh;
+            min-height: 540px;
             pointer-events: none;
+            overflow: hidden;
         }
 
-        .nme-background img {
+        .nme-active .nme-visual img {
             width: 100%;
             height: 100%;
             object-fit: cover;
             object-position: center top;
-            transform: translate3d(0,0,0) scale(1.08);
+            transform: scale(1.08);
             will-change: transform;
         }
 
-        .nme-gradient {
+        .nme-active .nme-visual:after {
+            content: "";
             position: absolute;
             inset: 0;
             background: linear-gradient(
                 to bottom,
                 rgba(0,0,0,.05) 0%,
-                rgba(0,0,0,.08) 30%,
-                rgba(0,0,0,.65) 60%,
+                rgba(0,0,0,.05) 38%,
+                rgba(8,8,8,.55) 70%,
                 #080808 100%
             );
         }
 
-        .nme-content {
+        .nme-active .nme-overlay {
             position: relative;
-            z-index: 2;
-            min-height: 100%;
+            z-index: 3;
+            min-height: 72vh;
             display: flex;
             flex-direction: column;
             justify-content: flex-end;
-            padding: 0 20px 28px;
+            padding: 0 20px 30px;
             box-sizing: border-box;
-            transform: translate3d(0,0,0);
-            will-change: transform;
+            pointer-events: none;
         }
 
-        .nme-logo {
-            display: block;
+        .nme-active .nme-brand {
             max-width: 85%;
-            max-height: 115px;
-            width: auto;
+            max-height: 105px;
             object-fit: contain;
             object-position: left bottom;
             margin-bottom: 18px;
+            filter: drop-shadow(0 2px 8px #000);
         }
 
-        .nme-title {
-            color: white;
+        .nme-active .nme-heading {
+            color: #fff;
             font-size: 30px;
+            line-height: 1.12;
             font-weight: 800;
-            margin-bottom: 14px;
+            margin: 0 0 14px;
+            text-shadow: 0 2px 8px #000;
         }
 
-        .nme-meta {
+        .nme-active .nme-meta {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             gap: 9px;
             color: #ddd;
             font-size: 13px;
-            margin-bottom: 12px;
+            margin-bottom: 16px;
         }
 
-        .nme-rating {
+        .nme-active .nme-rating {
             color: #46d369;
             font-weight: 700;
         }
 
-        .nme-genres {
-            color: #ddd;
-            font-size: 13px;
-            margin-bottom: 20px;
+        .nme-active .nme-original {
+            position: relative;
+            z-index: 4;
         }
 
         @media (max-width: 600px) {
-            .full-start-new {
-                min-height: 100vh;
+            .nme-active .nme-visual {
+                height: 76vh;
             }
         }
     `;
 
-    document.head.appendChild(style);
+    function installStyle() {
+        if (document.getElementById(STYLE_ID)) return;
 
-    let animationFrame = null;
+        const style = document.createElement('style');
+        style.id = STYLE_ID;
+        style.textContent = CSS;
+        document.head.appendChild(style);
+    }
 
-    function parallax() {
-        const card = document.querySelector('.full-start-new');
-        if (!card) return;
+    function getCard() {
+        return document.querySelector('.full-start-new');
+    }
 
-        const bg = card.querySelector('.nme-background img');
-        const content = card.querySelector('.nme-content');
+    function getTitle(card) {
+        const selectors = [
+            '.full-start-new__title',
+            '.full-start__title',
+            '.full-start-new__name'
+        ];
 
-        if (!bg || !content) return;
+        for (const selector of selectors) {
+            const el = card.querySelector(selector);
+            if (el && el.textContent.trim()) {
+                return el.textContent.trim();
+            }
+        }
 
-        const scroll = card.scrollTop || 0;
+        return '';
+    }
 
-        bg.style.transform =
-            `translate3d(0, ${scroll * -0.18}px, 0) scale(1.08)`;
+    function getBackdrop(card) {
+        const selectors = [
+            '.full-start-new__img img',
+            '.full-start__img img',
+            '.full-start-new img'
+        ];
 
-        content.style.transform =
-            `translate3d(0, ${scroll * -0.04}px, 0)`;
+        for (const selector of selectors) {
+            const img = card.querySelector(selector);
+            if (img && img.src && !img.closest('.nme-visual')) {
+                return img.src;
+            }
+        }
+
+        return '';
+    }
+
+    function getScrollElement(card) {
+        let el = card;
+
+        while (el && el !== document.body) {
+            if (el.scrollHeight > el.clientHeight + 20) {
+                const overflow = getComputedStyle(el).overflowY;
+                if (overflow === 'auto' || overflow === 'scroll') return el;
+            }
+            el = el.parentElement;
+        }
+
+        return card;
+    }
+
+    function createVisual(card) {
+        if (card.querySelector('.nme-visual')) return;
+
+        const backdrop = getBackdrop(card);
+        if (!backdrop) return;
+
+        const title = getTitle(card);
+
+        const visual = document.createElement('div');
+        visual.className = 'nme-visual';
+
+        const image = document.createElement('img');
+        image.src = backdrop;
+        image.alt = '';
+
+        visual.appendChild(image);
+
+        const overlay = document.createElement('div');
+        overlay.className = 'nme-overlay';
+
+        const heading = document.createElement('div');
+        heading.className = 'nme-heading';
+        heading.textContent = title;
+
+        overlay.appendChild(heading);
+
+        card.classList.add('nme-active');
+        card.insertBefore(visual, card.firstChild);
+
+        // Не переносимо штатні кнопки та елементи Lampa.
+        const original = card.querySelector('.full-start-new__body');
+        if (original) original.classList.add('nme-original');
+
+        card.appendChild(overlay);
+
+        const scroller = getScrollElement(card);
+        let raf = 0;
+
+        function updateParallax() {
+            if (raf) return;
+
+            raf = requestAnimationFrame(function () {
+                raf = 0;
+
+                const scroll = scroller.scrollTop || 0;
+
+                image.style.transform =
+                    'translate3d(0,' + (scroll * -0.18) + 'px,0) scale(1.08)';
+
+                overlay.style.transform =
+                    'translate3d(0,' + (scroll * -0.04) + 'px,0)';
+            });
+        }
+
+        scroller.addEventListener('scroll', updateParallax, {
+            passive: true
+        });
+
+        card._nmeCleanup = function () {
+            scroller.removeEventListener('scroll', updateParallax);
+            if (raf) cancelAnimationFrame(raf);
+        };
     }
 
     function init() {
-        const card = document.querySelector('.full-start-new');
+        installStyle();
+
+        const card = getCard();
         if (!card) return;
 
-        if (card.dataset.nmeInitialized) return;
-        card.dataset.nmeInitialized = '1';
-
-        card.addEventListener('scroll', function () {
-            if (animationFrame) cancelAnimationFrame(animationFrame);
-            animationFrame = requestAnimationFrame(parallax);
-        }, { passive: true });
+        createVisual(card);
     }
 
-    init();
+    function start() {
+        installStyle();
 
-    const observer = new MutationObserver(init);
-    observer.observe(document.body, {
-        childList: true,
-        subtree: true
-    });
+        if (window.Lampa && Lampa.Listener) {
+            Lampa.Listener.follow('full', function (event) {
+                if (event.type === 'complite') {
+                    setTimeout(init, 100);
+                }
+            });
+        }
+
+        const observer = new MutationObserver(function () {
+            const card = getCard();
+
+            if (card && !card.querySelector('.nme-visual')) {
+                init();
+            }
+        });
+
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+    }
+
+    if (window.appready) start();
+    else if (window.Lampa && Lampa.Listener) {
+        Lampa.Listener.follow('app', function (event) {
+            if (event.type === 'ready') start();
+        });
+    }
 
 })();
