@@ -5,11 +5,11 @@
      * @name MOB_INTERFACE
      * @version 3.1.2
      * @author Crowley24
-     * @description Minimal Cinematic Premium Mobile Interface (Fixed Backdrop Overlay)
+     * @description Minimal Cinematic Premium Mobile Interface (Body Fixed Backdrop Overlay)
      * @platforms Lampa | Mobile
      *
      * 3.1.2 CHANGES:
-     * - Fixed backdrop poster overlay effect on scroll
+     * - Fixed backdrop overlay anchored to body so content slides over background on scroll
      * - Removed duplicate year/country above movie logo
      * - Preserved year/country in metadata row
      * - Minimal transparent metadata design
@@ -63,6 +63,60 @@
         if (slideshowTimer) {
             clearInterval(slideshowTimer);
             slideshowTimer = null;
+        }
+    }
+
+    function getFixedBackdropLayer() {
+        var $layer = $('#mi312-fixed-backdrop');
+
+        if (!$layer.length) {
+            $layer = $('<div id="mi312-fixed-backdrop"></div>');
+            $('body').prepend($layer);
+        }
+
+        return $layer;
+    }
+
+    function clearFixedBackdropLayer() {
+        stopSlideshow();
+        $('#mi312-fixed-backdrop').remove();
+    }
+
+    function setInitialBackdrop($render, movie) {
+        if (window.innerWidth > 480) {
+            clearFixedBackdropLayer();
+            return;
+        }
+
+        var $layer = getFixedBackdropLayer();
+        var src = '';
+
+        var $cardImg = $render
+            ? $render.find('.full-start-new__poster img, .full-start-new__background').first()
+            : $();
+
+        if ($cardImg && $cardImg.length) {
+            src = $cardImg.attr('src') || $cardImg.attr('data-src') || '';
+        }
+
+        if (!src && movie) {
+            var path = movie.backdrop_path || movie.poster_path || '';
+            if (path) {
+                src = Lampa.TMDB.image('/t/p/w780' + path);
+            }
+        }
+
+        if (!src) {
+            $layer.empty();
+            return;
+        }
+
+        var currentSrc = $layer.find('img').last().attr('src');
+
+        if (currentSrc !== src) {
+            $layer.empty().append(
+                $('<img>').attr('src', src).css('opacity', 1)
+            );
         }
     }
 
@@ -376,13 +430,79 @@
         css += '@media screen and (max-width:480px){';
 
         /*
+         * FIXED BACKDROP LAYER ON BODY
+         */
+
+        css += '#mi312-fixed-backdrop{';
+        css += 'position:fixed;';
+        css += 'top:0;';
+        css += 'left:0;';
+        css += 'right:0;';
+        css += 'width:100%;';
+        css += 'height:62vh;';
+        css += 'min-height:390px;';
+        css += 'overflow:hidden;';
+        css += 'background:#050608;';
+        css += 'z-index:0;';
+        css += 'pointer-events:none;';
+
+        if (isUIAnim) {
+            css += 'animation:poster_fade_in .9s cubic-bezier(.16,1,.3,1) both;';
+        }
+
+        css += '}';
+
+        css += '#mi312-fixed-backdrop:after{';
+        css += 'content:"";';
+        css += 'position:absolute;';
+        css += 'inset:15% 0 0;';
+        css += 'pointer-events:none;';
+        css += 'z-index:2;';
+        css += 'background:linear-gradient(';
+        css += '180deg,';
+        css += 'rgba(5,7,11,0) 0%,';
+        css += 'rgba(5,7,11,.12) 22%,';
+        css += 'rgba(5,7,11,.38) 48%,';
+        css += 'rgba(5,7,11,.82) 78%,';
+        css += '#050608 100%';
+        css += ');';
+        css += '}';
+
+        css += '#mi312-fixed-backdrop img{';
+        css += 'position:absolute;';
+        css += 'inset:0;';
+        css += 'width:100%;';
+        css += 'height:100%;';
+        css += 'object-fit:cover;';
+        css += 'filter:saturate(1.06) contrast(1.045)!important;';
+        css += 'transform-origin:center center!important;';
+        css += 'transition:opacity 1.35s ease-in-out!important;';
+
+        if (isPosterAnim) {
+            css += 'animation:kenBurnsEffect 28s ease-in-out infinite!important;';
+        }
+
+        css += 'mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
+        css += '-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
+        css += '}';
+
+        /*
+         * HIDE IN-FLOW POSTER ON MOBILE (RENDERED IN FIXED BACKDROP)
+         */
+
+        css += '.full-start-new .full-start-new__poster{';
+        css += 'display:none!important;';
+        css += '}';
+
+        /*
          * MAIN CARD
          */
 
         css += '.full-start-new{';
         css += 'position:relative!important;';
         css += 'isolation:isolate;';
-        css += 'background:#050608!important;';
+        css += 'z-index:2!important;';
+        css += 'background:transparent!important;';
         css += '}';
 
         css += '.full-start-new .full-start__reactions,';
@@ -427,64 +547,7 @@
         css += '}';
 
         /*
-         * FIXED CINEMATIC POSTER OVERLAY
-         */
-
-        css += '.full-start-new .full-start-new__poster{';
-        css += 'position:fixed!important;';
-        css += 'top:0!important;';
-        css += 'left:0!important;';
-        css += 'right:0!important;';
-        css += 'width:100%!important;';
-        css += 'overflow:hidden!important;';
-        css += 'background:#050608;';
-        css += 'z-index:1!important;';
-        css += 'height:62vh!important;';
-        css += 'min-height:390px;';
-        css += 'pointer-events:none;';
-
-        if (isUIAnim) {
-            css += 'animation:poster_fade_in .9s cubic-bezier(.16,1,.3,1) both;';
-        }
-
-        css += '}';
-
-        css += '.full-start-new .full-start-new__poster:after{';
-        css += 'content:"";';
-        css += 'position:absolute;';
-        css += 'inset:15% 0 0;';
-        css += 'pointer-events:none;';
-        css += 'z-index:2;';
-        css += 'background:linear-gradient(';
-        css += '180deg,';
-        css += 'rgba(5,7,11,0) 0%,';
-        css += 'rgba(5,7,11,.12) 22%,';
-        css += 'rgba(5,7,11,.38) 48%,';
-        css += 'rgba(5,7,11,.82) 78%,';
-        css += '#050608 100%';
-        css += ');';
-        css += '}';
-
-        css += '.full-start-new .full-start-new__poster img{';
-        css += 'position:absolute;';
-        css += 'inset:0;';
-        css += 'width:100%;';
-        css += 'height:100%;';
-        css += 'object-fit:cover;';
-        css += 'filter:saturate(1.06) contrast(1.045)!important;';
-        css += 'transform-origin:center center!important;';
-        css += 'transition:opacity 1.35s ease-in-out!important;';
-
-        if (isPosterAnim) {
-            css += 'animation:kenBurnsEffect 28s ease-in-out infinite!important;';
-        }
-
-        css += 'mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
-        css += '-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
-        css += '}';
-
-        /*
-         * MAIN CONTENT SLIDING OVER FIXED POSTER
+         * MAIN CONTENT SLIDING OVER FIXED BACKDROP
          */
 
         css += '.full-start-new .full-start-new__right{';
@@ -494,15 +557,9 @@
         css += 'flex-direction:column!important;';
         css += 'align-items:center!important;';
         css += 'gap:' + blocksGap + '!important;';
-        css += 'padding:34vh 14px 18px!important;';
+        css += 'padding:32vh 14px 18px!important;';
         css += 'margin-top:0!important;';
         css += 'background:none!important;';
-        css += '}';
-
-        css += '.full-start-new .full-start-new__body,';
-        css += '.full-start-new ~ *{';
-        css += 'position:relative;';
-        css += 'z-index:3;';
         css += '}';
 
         /*
@@ -1090,7 +1147,7 @@
                 });
 
                 startPosterSlideshow(
-                    $render.find('.full-start-new__poster'),
+                    getFixedBackdropLayer(),
                     backdrops.slice(0, 15),
                     renderToken
                 );
@@ -1286,17 +1343,19 @@
                 e.type === 'onBeforeDestroy'
             ) {
                 activeRenderToken++;
-                stopSlideshow();
+                clearFixedBackdropLayer();
                 currentActiveId = null;
                 return;
             }
 
+            if (window.innerWidth > 480) {
+                clearFixedBackdropLayer();
+                return;
+            }
+
             if (
-                window.innerWidth > 480 ||
-                (
-                    e.type !== 'complite' &&
-                    e.type !== 'complete'
-                )
+                e.type !== 'complite' &&
+                e.type !== 'complete'
             ) {
                 return;
             }
@@ -1323,6 +1382,8 @@
             if (window.lampa_settings) {
                 window.lampa_settings.blur_poster = false;
             }
+
+            setInitialBackdrop($render, movie);
 
             /*
              * METADATA
