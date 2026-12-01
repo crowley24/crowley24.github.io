@@ -9,8 +9,8 @@
      * @platforms Lampa | Mobile
      *
      * 3.1.2 CHANGES:
-     * - Fixed backdrop overlay anchored to body so content slides over background on scroll
-     * - Improved backdrop visibility and softer bottom gradient fade
+     * - Fixed backdrop shown strictly inside full movie/TV card and cleaned up on navigation
+     * - Clean, unmasked backdrop image with soft bottom gradient fade only
      * - Removed duplicate year/country above movie logo
      * - Preserved year/country in metadata row
      * - Minimal transparent metadata design
@@ -67,6 +67,27 @@
         }
     }
 
+    function isFullCardActive($render) {
+        if (window.innerWidth > 480) return false;
+
+        var activeActivity = Lampa.Activity && Lampa.Activity.active
+            ? Lampa.Activity.active()
+            : null;
+
+        if (!activeActivity || activeActivity.component !== 'full') {
+            return false;
+        }
+
+        if ($render && $render.length) {
+            var el = $render[0];
+            if (!document.body.contains(el)) return false;
+            var $card = $render.find('.full-start-new').addBack('.full-start-new');
+            if (!$card.length || !$card.is(':visible')) return false;
+        }
+
+        return $('.full-start-new:visible').length > 0;
+    }
+
     function getFixedBackdropLayer() {
         var $layer = $('#mi312-fixed-backdrop');
 
@@ -83,9 +104,16 @@
         $('#mi312-fixed-backdrop').remove();
     }
 
-    function setInitialBackdrop($render, movie) {
-        if (window.innerWidth > 480) {
+    function syncBackdropVisibility($render) {
+        if (!isFullCardActive($render)) {
             clearFixedBackdropLayer();
+            return false;
+        }
+        return true;
+    }
+
+    function setInitialBackdrop($render, movie) {
+        if (!syncBackdropVisibility($render)) {
             return;
         }
 
@@ -440,8 +468,8 @@
         css += 'left:0;';
         css += 'right:0;';
         css += 'width:100%;';
-        css += 'height:78vh;';
-        css += 'min-height:460px;';
+        css += 'height:82vh;';
+        css += 'min-height:480px;';
         css += 'overflow:hidden;';
         css += 'background:#050608;';
         css += 'z-index:0;';
@@ -461,10 +489,10 @@
         css += 'z-index:2;';
         css += 'background:linear-gradient(';
         css += '180deg,';
-        css += 'rgba(5,7,11,.04) 0%,';
-        css += 'rgba(5,7,11,.10) 36%,';
-        css += 'rgba(5,7,11,.36) 68%,';
-        css += 'rgba(5,7,11,.86) 92%,';
+        css += 'rgba(5,7,11,0) 0%,';
+        css += 'rgba(5,7,11,0) 48%,';
+        css += 'rgba(5,7,11,.22) 72%,';
+        css += 'rgba(5,7,11,.78) 92%,';
         css += '#050608 100%';
         css += ');';
         css += '}';
@@ -474,8 +502,9 @@
         css += 'inset:0;';
         css += 'width:100%;';
         css += 'height:100%;';
+        css += 'opacity:1;';
         css += 'object-fit:cover;';
-        css += 'filter:saturate(1.08) contrast(1.05)!important;';
+        css += 'filter:none!important;';
         css += 'transform-origin:center center!important;';
         css += 'transition:opacity 1.35s ease-in-out!important;';
 
@@ -483,8 +512,6 @@
             css += 'animation:kenBurnsEffect 28s ease-in-out infinite!important;';
         }
 
-        css += 'mask-image:linear-gradient(to bottom,#000 0%,#000 76%,transparent 100%)!important;';
-        css += '-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 76%,transparent 100%)!important;';
         css += '}';
 
         /*
@@ -1008,8 +1035,7 @@
     ) {
         if (
             renderToken !== activeRenderToken ||
-            !$render[0] ||
-            !document.body.contains($render[0])
+            !syncBackdropVisibility($render)
         ) {
             return;
         }
@@ -1099,8 +1125,7 @@
                 isImageDark(studioLogoUrl, function (isDark) {
                     if (
                         renderToken !== activeRenderToken ||
-                        !$render[0] ||
-                        !document.body.contains($render[0])
+                        !syncBackdropVisibility($render)
                     ) {
                         return;
                     }
@@ -1150,7 +1175,8 @@
                 startPosterSlideshow(
                     getFixedBackdropLayer(),
                     backdrops.slice(0, 15),
-                    renderToken
+                    renderToken,
+                    $render
                 );
             }
         }
@@ -1239,13 +1265,14 @@
      * POSTER SLIDESHOW
      */
 
-    function startPosterSlideshow($poster, items, renderToken) {
+    function startPosterSlideshow($poster, items, renderToken, $render) {
         if (
             !Lampa.Storage.get('mobile_interface_slideshow') ||
             !items ||
             !items.length ||
             !$poster ||
-            !$poster.length
+            !$poster.length ||
+            !syncBackdropVisibility($render)
         ) {
             return;
         }
@@ -1269,10 +1296,8 @@
         slideshowTimer = setInterval(function () {
             if (
                 renderToken !== activeRenderToken ||
-                !$poster[0] ||
-                !document.body.contains($poster[0])
+                !syncBackdropVisibility($render)
             ) {
-                stopSlideshow();
                 return;
             }
 
@@ -1292,8 +1317,7 @@
             nextImg.onload = function () {
                 if (
                     renderToken !== activeRenderToken ||
-                    !$poster[0] ||
-                    !document.body.contains($poster[0])
+                    !syncBackdropVisibility($render)
                 ) {
                     return;
                 }
@@ -1337,6 +1361,21 @@
      */
 
     function init() {
+        if (Lampa.Listener && typeof Lampa.Listener.follow === 'function') {
+            Lampa.Listener.follow('activity', function (e) {
+                if (e && (e.type === 'start' || e.type === 'destroy')) {
+                    var active = Lampa.Activity && Lampa.Activity.active
+                        ? Lampa.Activity.active()
+                        : null;
+                    if (!active || active.component !== 'full') {
+                        activeRenderToken++;
+                        clearFixedBackdropLayer();
+                        currentActiveId = null;
+                    }
+                }
+            });
+        }
+
         Lampa.Listener.follow('full', function (e) {
 
             if (
