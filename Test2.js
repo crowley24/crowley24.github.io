@@ -10,6 +10,7 @@
      *
      * 3.1.2 CHANGES:
      * - Fixed backdrop overlay anchored to body so content slides over background on scroll
+     * - Improved backdrop visibility and softer bottom gradient fade
      * - Removed duplicate year/country above movie logo
      * - Preserved year/country in metadata row
      * - Minimal transparent metadata design
@@ -439,8 +440,8 @@
         css += 'left:0;';
         css += 'right:0;';
         css += 'width:100%;';
-        css += 'height:62vh;';
-        css += 'min-height:390px;';
+        css += 'height:78vh;';
+        css += 'min-height:460px;';
         css += 'overflow:hidden;';
         css += 'background:#050608;';
         css += 'z-index:0;';
@@ -455,15 +456,15 @@
         css += '#mi312-fixed-backdrop:after{';
         css += 'content:"";';
         css += 'position:absolute;';
-        css += 'inset:15% 0 0;';
+        css += 'inset:0;';
         css += 'pointer-events:none;';
         css += 'z-index:2;';
         css += 'background:linear-gradient(';
         css += '180deg,';
-        css += 'rgba(5,7,11,0) 0%,';
-        css += 'rgba(5,7,11,.12) 22%,';
-        css += 'rgba(5,7,11,.38) 48%,';
-        css += 'rgba(5,7,11,.82) 78%,';
+        css += 'rgba(5,7,11,.04) 0%,';
+        css += 'rgba(5,7,11,.10) 36%,';
+        css += 'rgba(5,7,11,.36) 68%,';
+        css += 'rgba(5,7,11,.86) 92%,';
         css += '#050608 100%';
         css += ');';
         css += '}';
@@ -474,7 +475,7 @@
         css += 'width:100%;';
         css += 'height:100%;';
         css += 'object-fit:cover;';
-        css += 'filter:saturate(1.06) contrast(1.045)!important;';
+        css += 'filter:saturate(1.08) contrast(1.05)!important;';
         css += 'transform-origin:center center!important;';
         css += 'transition:opacity 1.35s ease-in-out!important;';
 
@@ -482,8 +483,8 @@
             css += 'animation:kenBurnsEffect 28s ease-in-out infinite!important;';
         }
 
-        css += 'mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
-        css += '-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
+        css += 'mask-image:linear-gradient(to bottom,#000 0%,#000 76%,transparent 100%)!important;';
+        css += '-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 76%,transparent 100%)!important;';
         css += '}';
 
         /*
