@@ -3,46 +3,48 @@
 
     /*
      * @name MOB_INTERFACE
-     * @version 3.2.1
+     * @version 3.1.2
      * @author Crowley24
-     * @description Premium Mobile Interface — Logo Animation Only
+     * @description Minimal Cinematic Premium Mobile Interface (Fixed Backdrop Overlay)
      * @platforms Lampa | Mobile
      *
-     * 3.2.1 CHANGES:
-     * - Adjusted movie logo position (shifted slightly downward)
-     * - Removed all general interface entrance animations
-     * - Removed metadata row animation
-     * - Removed tagline and studio entrance animations
-     * - Removed heavy blur and brightness animations
-     * - Removed unnecessary transitions
-     * - Added premium cinematic movie logo reveal
-     * - Logo animation uses opacity + transform only
-     * - Preserved native Lampa background
-     * - Preserved TMDB logo loading and caching
-     * - Preserved studio logos
-     * - Preserved metadata and native ratings
-     * - Preserved native Lampa buttons
-     * - Improved rendering performance
+     * 3.1.2 CHANGES:
+     * - Fixed backdrop poster overlay effect on scroll
+     * - Removed duplicate year/country above movie logo
+     * - Preserved year/country in metadata row
+     * - Minimal transparent metadata design
+     * - Removed metadata glass panel, background and border
+     * - Thin elegant metadata separators
+     * - Minimal transparent buttons
+     * - Removed button backgrounds, borders and heavy shadows
+     * - Subtle button press animation
+     * - Improved logo shadows and glow
+     * - Refined tagline typography
+     * - Improved poster gradients
+     * - Improved animations
+     * - Age rating completely hidden
+     * - No custom badges or custom ratings
+     * - Native Lampa ratings preserved
+     * - TMDB cache and async request protection
+     * - Safe slideshow timer management
      */
 
-    if (window.MOB_INTERFACE_V321_READY) return;
-    window.MOB_INTERFACE_V321_READY = true;
+    if (window.MOB_INTERFACE_V312_READY) return;
+    window.MOB_INTERFACE_V312_READY = true;
 
+    var slideshowTimer = null;
     var detailsCache = {};
-    var logoCache = {};
-    var logoRequests = {};
-    var logoImageCache = {};
-    var logoImageRequests = {};
-
     var currentActiveId = null;
     var activeRenderToken = 0;
     var started = false;
 
-    // --------------------------------------------------
-    // SETTINGS
-    // --------------------------------------------------
-
     var settings_list = [
+        { id: 'mobile_interface_animation', default: true },
+        { id: 'mobile_interface_ui_anim', default: true },
+        { id: 'mobile_interface_ui_anim_effect', default: 'cinematic' },
+        { id: 'mobile_interface_slideshow', default: true },
+        { id: 'mobile_interface_slideshow_time', default: '10000' },
+        { id: 'mobile_interface_slideshow_quality', default: 'w780' },
         { id: 'mobile_interface_logo_size_v2', default: '125' },
         { id: 'mobile_interface_logo_quality', default: 'w500' },
         { id: 'mobile_interface_show_tagline', default: true },
@@ -57,368 +59,12 @@
         }
     });
 
-    // --------------------------------------------------
-    // TMDB LOGO LANGUAGE SELECTION
-    // --------------------------------------------------
-
-    function pickMovieLogo(logos, lang) {
-        if (!logos || !logos.length) return null;
-
-        var order = [lang, 'en', null];
-
-        for (var i = 0; i < order.length; i++) {
-            var found = logos.filter(function (logo) {
-                return logo.iso_639_1 === order[i];
-            })[0];
-
-            if (found) return found;
-        }
-
-        return logos[0] || null;
-    }
-
-    // --------------------------------------------------
-    // LOGO IMAGE PRELOAD
-    // --------------------------------------------------
-
-    function preloadMovieLogo(url, callback) {
-        if (!url) {
-            callback(null);
-            return;
-        }
-
-        if (
-            Object.prototype.hasOwnProperty.call(
-                logoImageCache,
-                url
-            )
-        ) {
-            callback(logoImageCache[url]);
-            return;
-        }
-
-        if (logoImageRequests[url]) {
-            logoImageRequests[url].push(callback);
-            return;
-        }
-
-        logoImageRequests[url] = [callback];
-
-        var image = new Image();
-        var completed = false;
-
-        var timer = setTimeout(function () {
-            finish(null, false);
-        }, 20000);
-
-        function finish(result, shouldCache) {
-            if (completed) return;
-
-            completed = true;
-            clearTimeout(timer);
-
-            var waiters = logoImageRequests[url] || [];
-
-            delete logoImageRequests[url];
-
-            if (shouldCache) {
-                logoImageCache[url] = result;
-
-                var keys = Object.keys(logoImageCache);
-
-                if (keys.length > 100) {
-                    delete logoImageCache[keys[0]];
-                }
-            }
-
-            waiters.forEach(function (waiter) {
-                try {
-                    waiter(result);
-                } catch (e) {}
-            });
-        }
-
-        image.onload = function () {
-            finish(image, true);
-        };
-
-        image.onerror = function () {
-            finish(null, false);
-        };
-
-        image.src = url;
-
-        if (image.complete && image.naturalWidth > 0) {
-            finish(image, true);
+    function stopSlideshow() {
+        if (slideshowTimer) {
+            clearInterval(slideshowTimer);
+            slideshowTimer = null;
         }
     }
-
-    // --------------------------------------------------
-    // TMDB LOGO REQUEST
-    // --------------------------------------------------
-
-    function ensureMovieLogo(movie, type, callback) {
-        if (!movie || !movie.id) {
-            callback(null);
-            return;
-        }
-
-        var tmdb = Lampa.Api &&
-            Lampa.Api.sources &&
-            Lampa.Api.sources.tmdb;
-
-        if (!tmdb || typeof tmdb.get !== 'function') {
-            callback(null);
-            return;
-        }
-
-        var lang = Lampa.Storage.field('tmdb_lang') || 'en';
-        var langs = lang + ',en,null';
-
-        var cacheKey = type + ':' + movie.id + ':' + lang;
-
-        if (
-            Object.prototype.hasOwnProperty.call(
-                logoCache,
-                cacheKey
-            )
-        ) {
-            callback(logoCache[cacheKey]);
-            return;
-        }
-
-        if (logoRequests[cacheKey]) {
-            logoRequests[cacheKey].waiters.push(callback);
-            return;
-        }
-
-        var request = {
-            waiters: [callback],
-            finished: false,
-            timer: null
-        };
-
-        logoRequests[cacheKey] = request;
-
-        function finish(url, shouldCache) {
-            if (request.finished) return;
-
-            request.finished = true;
-
-            if (request.timer) {
-                clearTimeout(request.timer);
-                request.timer = null;
-            }
-
-            if (shouldCache) {
-                logoCache[cacheKey] = url || null;
-
-                var keys = Object.keys(logoCache);
-
-                if (keys.length > 250) {
-                    delete logoCache[keys[0]];
-                }
-            }
-
-            var waiters = request.waiters.slice();
-
-            request.waiters = [];
-
-            delete logoRequests[cacheKey];
-
-            waiters.forEach(function (waiter) {
-                try {
-                    waiter(url || null);
-                } catch (e) {}
-            });
-        }
-
-        request.timer = setTimeout(function () {
-            finish(null, false);
-        }, 20000);
-
-        try {
-            tmdb.get(
-                type + '/' + movie.id + '/images',
-                {
-                    filter: {
-                        include_image_language: langs
-                    }
-                },
-                function (data) {
-                    if (request.finished) return;
-
-                    var logos = [];
-
-                    if (data && data.logos) {
-                        logos = data.logos;
-                    } else if (
-                        data &&
-                        data.images &&
-                        data.images.logos
-                    ) {
-                        logos = data.images.logos;
-                    }
-
-                    var logo = pickMovieLogo(logos, lang);
-
-                    if (!logo || !logo.file_path) {
-                        finish(null, true);
-                        return;
-                    }
-
-                    var quality = Lampa.Storage.get(
-                        'mobile_interface_logo_quality',
-                        'w500'
-                    );
-
-                    var allowedQuality = [
-                        'w300',
-                        'w500',
-                        'original'
-                    ];
-
-                    if (allowedQuality.indexOf(quality) === -1) {
-                        quality = 'w500';
-                    }
-
-                    var logoUrl = Lampa.Api.img(
-                        logo.file_path,
-                        quality
-                    );
-
-                    finish(logoUrl, true);
-                },
-                function () {
-                    finish(null, false);
-                }
-            );
-        } catch (e) {
-            finish(null, false);
-        }
-    }
-
-    // --------------------------------------------------
-    // MOVIE TYPE
-    // --------------------------------------------------
-
-    function getMovieType(movie) {
-        return (
-            movie &&
-            (
-                movie.name ||
-                movie.first_air_date
-            )
-        ) ? 'tv' : 'movie';
-    }
-
-    // --------------------------------------------------
-    // MOVIE LOGO DISPLAY
-    // --------------------------------------------------
-
-    function displayMovieLogo(movie, $render, renderToken) {
-        if (
-            !movie ||
-            !movie.id ||
-            !$render ||
-            !$render.length
-        ) {
-            return;
-        }
-
-        var $title = $render.find(
-            '.full-start-new__title'
-        ).first();
-
-        if (!$title.length) return;
-
-        var nativeTitle = $title.contents().detach();
-
-        $title
-            .empty()
-            .removeClass('mi320-logo-ready')
-            .addClass('mi320-logo-pending');
-
-        var type = getMovieType(movie);
-
-        function isCurrent() {
-            return (
-                renderToken === activeRenderToken &&
-                $render[0] &&
-                document.body.contains($render[0])
-            );
-        }
-
-        function restoreNativeTitle() {
-            if (!isCurrent()) return;
-
-            var $finalTitle = $render.find(
-                '.full-start-new__title'
-            ).first();
-
-            if (!$finalTitle.length) return;
-
-            $finalTitle
-                .removeClass('mi320-logo-pending')
-                .removeClass('mi320-logo-ready')
-                .empty()
-                .append(nativeTitle);
-        }
-
-        ensureMovieLogo(
-            movie,
-            type,
-            function (logoUrl) {
-                if (!isCurrent()) return;
-
-                if (!logoUrl) {
-                    restoreNativeTitle();
-                    return;
-                }
-
-                preloadMovieLogo(
-                    logoUrl,
-                    function (image) {
-                        if (!isCurrent()) return;
-
-                        if (!image) {
-                            restoreNativeTitle();
-                            return;
-                        }
-
-                        var $finalTitle = $render.find(
-                            '.full-start-new__title'
-                        ).first();
-
-                        if (!$finalTitle.length) return;
-
-                        var $logo = $(image.cloneNode(false));
-
-                        $logo
-                            .addClass('mi320-movie-logo')
-                            .attr(
-                                'alt',
-                                movie.title ||
-                                movie.name ||
-                                movie.original_title ||
-                                movie.original_name ||
-                                ''
-                            );
-
-                        $finalTitle
-                            .empty()
-                            .removeClass('mi320-logo-pending')
-                            .addClass('mi320-logo-ready')
-                            .append($logo);
-                    }
-                );
-            }
-        );
-    }
-
-    // --------------------------------------------------
-    // IMAGE DARKNESS DETECTION
-    // --------------------------------------------------
 
     function isImageDark(imgSrc, callback) {
         var img = new Image();
@@ -483,24 +129,20 @@
         img.src = imgSrc;
     }
 
-    // --------------------------------------------------
-    // DUPLICATE HEADER METADATA CLEANUP
-    // --------------------------------------------------
+    /*
+     * DUPLICATE HEADER METADATA CLEANUP
+     */
 
     function hideDuplicateHeaderMetadata($render) {
         if (!$render || !$render.length) return;
 
-        var $right = $render.find(
-            '.full-start-new__right'
-        ).first();
+        var $right = $render.find('.full-start-new__right').first();
 
         if (!$right.length) return;
 
         var root = $right[0];
 
-        var title = $right.find(
-            '.full-start-new__title'
-        ).first()[0];
+        var title = $right.find('.full-start-new__title').first()[0];
 
         if (!title) return;
 
@@ -523,17 +165,11 @@
         function isProtected(element) {
             if (!element || element === root) return true;
 
-            if (
-                element.matches &&
-                element.matches(protectedSelector)
-            ) {
+            if (element.matches && element.matches(protectedSelector)) {
                 return true;
             }
 
-            if (
-                element.querySelector &&
-                element.querySelector(protectedSelector)
-            ) {
+            if (element.querySelector && element.querySelector(protectedSelector)) {
                 return true;
             }
 
@@ -569,9 +205,7 @@
             var element = elements[i];
 
             if (
-                element.classList.contains(
-                    'mi312-header-meta-hidden'
-                ) ||
+                element.classList.contains('mi312-header-meta-hidden') ||
                 isProtected(element)
             ) {
                 continue;
@@ -580,6 +214,7 @@
             if (!isYearCountryLine(element)) continue;
 
             var position = element.compareDocumentPosition(title);
+
             var beforeTitle = !!(position & 4);
 
             if (!beforeTitle) continue;
@@ -597,6 +232,7 @@
                 var parent = current.parentElement;
 
                 if (!parent || parent === root) break;
+
                 if (isProtected(parent)) break;
 
                 var parentText = String(parent.textContent || '')
@@ -618,27 +254,36 @@
                 target !== root &&
                 !isProtected(target)
             ) {
-                target.classList.add(
-                    'mi312-header-meta-hidden'
-                );
+                target.classList.add('mi312-header-meta-hidden');
             }
         });
     }
 
-    // --------------------------------------------------
-    // STYLES
-    // --------------------------------------------------
+    /*
+     * STYLES
+     */
 
     function applyStyles() {
-        var style = document.getElementById(
-            'mobile-interface-styles'
-        );
+        var style = document.getElementById('mobile-interface-styles');
 
         if (!style) {
             style = document.createElement('style');
             style.id = 'mobile-interface-styles';
             document.head.appendChild(style);
         }
+
+        var isPosterAnim = Lampa.Storage.get(
+            'mobile_interface_animation'
+        );
+
+        var isUIAnim = Lampa.Storage.get(
+            'mobile_interface_ui_anim'
+        );
+
+        var animEffect = Lampa.Storage.get(
+            'mobile_interface_ui_anim_effect',
+            'cinematic'
+        );
 
         var lHeight = Lampa.Storage.get(
             'mobile_interface_logo_size_v2',
@@ -659,40 +304,85 @@
             '0.45em'
         );
 
+        var animNames = [
+            'fluid',
+            'cyber',
+            'cinematic',
+            'elastic',
+            'minimal'
+        ];
+
+        if (animNames.indexOf(animEffect) === -1) {
+            animEffect = 'cinematic';
+        }
+
+        var animTiming = animEffect === 'elastic'
+            ? 'cubic-bezier(0.34,1.56,0.64,1)'
+            : 'cubic-bezier(0.16,1,0.3,1)';
+
+        var enter = isUIAnim
+            ? 'animation:anim_' + animEffect +
+              ' .8s ' + animTiming + ' both;'
+            : '';
+
         var css = '';
 
-        // --------------------------------------------------
-        // PREMIUM LOGO ANIMATION
-        // Only animated element in the interface
-        // --------------------------------------------------
+        /*
+         * ANIMATIONS
+         */
 
-        css += '@keyframes mi321LogoReveal{';
-
-        css += '0%{';
-        css += 'opacity:0;';
-        css += 'transform:translate3d(0,10px,0) scale(.975);';
+        css += '@keyframes kenBurnsEffect{';
+        css += '0%{transform:scale(1)}';
+        css += '50%{transform:scale(1.075)}';
+        css += '100%{transform:scale(1)}';
         css += '}';
 
-        css += '65%{';
-        css += 'opacity:1;';
-        css += 'transform:translate3d(0,-1px,0) scale(1.005);';
+        css += '@keyframes anim_fluid{';
+        css += '0%{opacity:0;transform:translate3d(0,22px,0) scale(.97);filter:blur(7px)}';
+        css += '100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}';
         css += '}';
 
-        css += '100%{';
-        css += 'opacity:1;';
-        css += 'transform:translate3d(0,0,0) scale(1);';
+        css += '@keyframes anim_cyber{';
+        css += '0%{opacity:0;transform:translate3d(-24px,0,0);filter:brightness(1.4)}';
+        css += '100%{opacity:1;transform:translate3d(0,0,0);filter:brightness(1)}';
         css += '}';
 
+        css += '@keyframes anim_cinematic{';
+        css += '0%{opacity:0;transform:translate3d(0,18px,0) scale(1.025);filter:blur(6px)}';
+        css += '100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}';
+        css += '}';
+
+        css += '@keyframes anim_elastic{';
+        css += '0%{opacity:0;transform:scale(.88)}';
+        css += '75%{opacity:1;transform:scale(1.025)}';
+        css += '100%{opacity:1;transform:scale(1)}';
+        css += '}';
+
+        css += '@keyframes anim_minimal{';
+        css += '0%{opacity:0;transform:translateY(9px)}';
+        css += '100%{opacity:1;transform:translateY(0)}';
+        css += '}';
+
+        css += '@keyframes poster_fade_in{';
+        css += '0%{opacity:0;transform:scale(1.025)}';
+        css += '100%{opacity:1;transform:scale(1)}';
+        css += '}';
+
+        css += '@keyframes premium_glow{';
+        css += '0%,100%{filter:drop-shadow(0 4px 16px rgba(0,0,0,.85))}';
+        css += '50%{filter:drop-shadow(0 5px 23px rgba(255,255,255,.13))}';
         css += '}';
 
         css += '@media screen and (max-width:480px){';
 
-        // MAIN CARD
+        /*
+         * MAIN CARD
+         */
 
         css += '.full-start-new{';
         css += 'position:relative!important;';
         css += 'isolation:isolate;';
-        css += 'background:transparent!important;';
+        css += 'background:#050608!important;';
         css += '}';
 
         css += '.full-start-new .full-start__reactions,';
@@ -700,7 +390,9 @@
         css += 'display:none!important;';
         css += '}';
 
-        // DUPLICATE METADATA
+        /*
+         * DUPLICATE METADATA
+         */
 
         css += '.full-start-new .mi312-header-meta-hidden{';
         css += 'display:none!important;';
@@ -712,7 +404,9 @@
         css += 'overflow:hidden!important;';
         css += '}';
 
-        // AGE RATING
+        /*
+         * AGE RATING
+         */
 
         css += '.full-start-new .full-start__age,';
         css += '.full-start-new .full-start-new__age,';
@@ -722,16 +416,76 @@
         css += 'visibility:hidden!important;';
         css += '}';
 
-        // STATUS AND DETAILS
-
         css += '.full-start-new .full-start__status,';
-        css += '.full-start-new .full-start-new__status,';
+        css += '.full-start-new .full-start-new__status{';
+        css += 'display:none!important;';
+        css += '}';
+
         css += '.full-start-new .full-start-new__details,';
         css += '.full-start-new .full-start__info{';
         css += 'display:none!important;';
         css += '}';
 
-        // MAIN CONTENT
+        /*
+         * FIXED CINEMATIC POSTER OVERLAY
+         */
+
+        css += '.full-start-new .full-start-new__poster{';
+        css += 'position:fixed!important;';
+        css += 'top:0!important;';
+        css += 'left:0!important;';
+        css += 'right:0!important;';
+        css += 'width:100%!important;';
+        css += 'overflow:hidden!important;';
+        css += 'background:#050608;';
+        css += 'z-index:1!important;';
+        css += 'height:62vh!important;';
+        css += 'min-height:390px;';
+        css += 'pointer-events:none;';
+
+        if (isUIAnim) {
+            css += 'animation:poster_fade_in .9s cubic-bezier(.16,1,.3,1) both;';
+        }
+
+        css += '}';
+
+        css += '.full-start-new .full-start-new__poster:after{';
+        css += 'content:"";';
+        css += 'position:absolute;';
+        css += 'inset:15% 0 0;';
+        css += 'pointer-events:none;';
+        css += 'z-index:2;';
+        css += 'background:linear-gradient(';
+        css += '180deg,';
+        css += 'rgba(5,7,11,0) 0%,';
+        css += 'rgba(5,7,11,.12) 22%,';
+        css += 'rgba(5,7,11,.38) 48%,';
+        css += 'rgba(5,7,11,.82) 78%,';
+        css += '#050608 100%';
+        css += ');';
+        css += '}';
+
+        css += '.full-start-new .full-start-new__poster img{';
+        css += 'position:absolute;';
+        css += 'inset:0;';
+        css += 'width:100%;';
+        css += 'height:100%;';
+        css += 'object-fit:cover;';
+        css += 'filter:saturate(1.06) contrast(1.045)!important;';
+        css += 'transform-origin:center center!important;';
+        css += 'transition:opacity 1.35s ease-in-out!important;';
+
+        if (isPosterAnim) {
+            css += 'animation:kenBurnsEffect 28s ease-in-out infinite!important;';
+        }
+
+        css += 'mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
+        css += '-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
+        css += '}';
+
+        /*
+         * MAIN CONTENT SLIDING OVER FIXED POSTER
+         */
 
         css += '.full-start-new .full-start-new__right{';
         css += 'position:relative!important;';
@@ -740,13 +494,24 @@
         css += 'flex-direction:column!important;';
         css += 'align-items:center!important;';
         css += 'gap:' + blocksGap + '!important;';
-        css += 'padding:0 14px!important;';
+        css += 'padding:34vh 14px 18px!important;';
+        css += 'margin-top:0!important;';
         css += 'background:none!important;';
         css += '}';
 
-        // STUDIO LOGO
+        css += '.full-start-new .full-start-new__body,';
+        css += '.full-start-new ~ *{';
+        css += 'position:relative;';
+        css += 'z-index:3;';
+        css += '}';
+
+        /*
+         * STUDIO LOGO
+         */
 
         css += '.full-start-new .studio-header-brand{';
+        css += enter;
+        css += 'animation-delay:.04s;';
         css += 'order:1;';
         css += 'width:100%;';
         css += 'display:flex;';
@@ -762,90 +527,82 @@
         css += 'max-width:120px;';
         css += 'object-fit:contain;';
         css += 'opacity:.94;';
-        css += 'filter:drop-shadow(0 2px 6px rgba(0,0,0,.8));';
+        css += 'filter:drop-shadow(0 2px 8px rgba(0,0,0,.95));';
+        css += 'transition:opacity .3s ease,filter .3s ease;';
         css += '}';
 
         css += '.full-start-new .studio-header-brand img.is-dark-logo{';
         css += 'filter:brightness(0) invert(1) drop-shadow(0 2px 6px rgba(0,0,0,.8))!important;';
         css += '}';
 
-        // MOVIE LOGO CONTAINER — VISUAL HIERARCHY SPACING
+        /*
+         * MOVIE LOGO
+         */
 
         css += '.full-start-new .full-start-new__title{';
-        css += 'animation:none!important;';
+        css += enter;
+        css += 'animation-delay:.1s;';
         css += 'order:2;';
         css += 'width:100%!important;';
         css += 'min-height:60px;';
         css += 'display:flex!important;';
         css += 'justify-content:center!important;';
         css += 'align-items:center!important;';
-        css += 'margin:12px 0 6px!important;';
+        css += 'margin:0!important;';
         css += 'overflow:visible!important;';
-        css += 'opacity:1!important;';
-        css += 'transform:none!important;';
         css += '}';
 
-        // HIDE TITLE WHILE LOGO IS LOADING
-
-        css += '.full-start-new .full-start-new__title.mi320-logo-pending{';
-        css += 'display:none!important;';
-        css += '}';
-
-        css += '.full-start-new .full-start-new__title.mi320-logo-ready{';
-        css += 'display:flex!important;';
-        css += 'visibility:visible!important;';
-        css += '}';
-
-        // PREMIUM LOGO IMAGE
-
-        css += '.full-start-new .full-start-new__title img.mi320-movie-logo{';
-        css += 'display:block!important;';
+        css += '.full-start-new .full-start-new__title img{';
+        css += 'display:block;';
         css += 'height:auto!important;';
         css += 'max-height:' + lHeight + 'px!important;';
         css += 'width:auto!important;';
         css += 'max-width:90vw!important;';
         css += 'object-fit:contain!important;';
-        css += 'filter:drop-shadow(0 4px 14px rgba(0,0,0,.82));';
+        css += 'filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));';
         css += 'margin:0!important;';
-        css += 'opacity:1;';
-        css += 'transform:translate3d(0,0,0) scale(1);';
-        css += 'animation:mi321LogoReveal .72s cubic-bezier(.16,1,.3,1) both;';
-        css += 'backface-visibility:hidden;';
+        css += 'transition:filter .4s ease,transform .4s ease;';
         css += '}';
 
-        // TAGLINE — ENHANCED CONTRAST & SPACING
+        /*
+         * TAGLINE
+         */
 
         css += '.full-start-new .full-start-new__tagline{';
-        css += 'animation:none!important;';
+        css += enter;
+        css += 'animation-delay:.17s;';
         css += 'order:3;';
         css += 'display:' + (showTagline ? 'block' : 'none') + '!important;';
-        css += 'max-width:88%;';
-        css += 'margin:2px 0 4px!important;';
+        css += 'max-width:90%;';
+        css += 'margin:1px 0 2px!important;';
         css += 'text-align:center!important;';
         css += 'font-family:Georgia,serif!important;';
         css += 'font-size:.91em!important;';
-        css += 'line-height:1.48!important;';
+        css += 'line-height:1.5!important;';
         css += 'font-style:italic!important;';
         css += 'font-weight:400!important;';
-        css += 'letter-spacing:.022em;';
-        css += 'color:rgba(255,255,255,.84)!important;';
-        css += 'text-shadow:0 1px 3px rgba(0,0,0,.95),0 4px 14px rgba(0,0,0,.78);';
+        css += 'letter-spacing:.025em;';
+        css += 'color:rgba(255,255,255,.82)!important;';
+        css += 'text-shadow:0 2px 12px rgba(0,0,0,.95);';
         css += '}';
 
-        // METADATA — COMPACT & UNIFIED ALIGNMENT
+        /*
+         * MINIMAL TRANSPARENT METADATA
+         */
 
         css += '.full-start-new .plugin-meta-row{';
-        css += 'animation:none!important;';
+        css += enter;
+        css += 'animation-delay:.23s;';
         css += 'order:4;';
         css += 'width:100%;';
-        css += 'max-width:96%;';
+        css += 'max-width:100%;';
         css += 'display:flex;';
         css += 'justify-content:center;';
         css += 'align-items:center;';
         css += 'flex-wrap:wrap;';
-        css += 'gap:5px 7px;';
-        css += 'margin:5px 0 0!important;';
-        css += 'padding:2px 0;';
+        css += 'gap:7px 9px;';
+        css += 'margin:4px 0 0!important;';
+        css += 'padding:3px 0;';
         css += 'box-sizing:border-box;';
         css += 'border:none!important;';
         css += 'border-radius:0!important;';
@@ -855,51 +612,50 @@
         css += '-webkit-backdrop-filter:none!important;';
         css += 'font-family:Inter,-apple-system,system-ui,sans-serif;';
         css += 'font-size:calc(' + rSize + ' * 2.25);';
-        css += 'line-height:1.35;';
-        css += 'color:rgba(255,255,255,.92);';
-        css += 'text-shadow:0 1px 3px rgba(0,0,0,.92),0 2px 8px rgba(0,0,0,.7);';
+        css += 'line-height:1.5;';
+        css += 'color:rgba(255,255,255,.91);';
+        css += 'text-shadow:0 1px 5px rgba(0,0,0,.9);';
         css += '}';
 
         css += '.full-start-new .plugin-meta-row .info-text-item{';
-        css += 'display:inline-flex;';
-        css += 'align-items:center;';
-        css += 'font-size:.87em;';
+        css += 'font-size:.88em;';
         css += 'font-weight:500;';
-        css += 'line-height:1.25;';
         css += 'white-space:normal;';
         css += 'text-align:center;';
-        css += 'letter-spacing:.015em;';
-        css += 'opacity:.93;';
+        css += 'letter-spacing:.025em;';
+        css += 'opacity:.94;';
         css += '}';
 
-        // METADATA SEPARATORS
+        /*
+         * THIN METADATA SEPARATORS
+         */
 
         css += '.full-start-new .plugin-meta-row .info-separator{';
         css += 'display:inline-block;';
-        css += 'align-self:center;';
         css += 'width:1px;';
-        css += 'height:10px;';
+        css += 'height:11px;';
         css += 'min-width:1px;';
         css += 'font-size:0;';
         css += 'line-height:0;';
         css += 'color:transparent;';
-        css += 'background:rgba(255,255,255,.26);';
+        css += 'background:rgba(255,255,255,.38);';
         css += 'margin:0 1px;';
-        css += 'opacity:1;';
+        css += 'opacity:.8;';
         css += 'vertical-align:middle;';
         css += '}';
 
-        // NATIVE LAMPA RATINGS
+        /*
+         * NATIVE LAMPA RATINGS
+         */
 
         css += '.full-start-new .plugin-meta-row .full-start__rates{';
         css += 'display:inline-flex!important;';
-        css += 'align-items:center!important;';
+        css += 'align-items:center;';
         css += 'justify-content:center;';
         css += 'flex-wrap:wrap;';
-        css += 'gap:7px;';
+        css += 'gap:9px;';
         css += 'margin:0!important;';
         css += 'padding:0!important;';
-        css += 'line-height:1.2!important;';
         css += 'background:none!important;';
         css += '}';
 
@@ -907,18 +663,20 @@
         css += '.full-start-new .plugin-meta-row .rate--imdb,';
         css += '.full-start-new .plugin-meta-row .rate--kp{';
         css += 'display:inline-flex!important;';
-        css += 'align-items:center!important;';
+        css += 'align-items:center;';
         css += 'margin:0!important;';
         css += 'padding:0!important;';
-        css += 'font-size:.88em!important;';
-        css += 'line-height:1.2!important;';
+        css += 'font-size:.9em!important;';
         css += 'white-space:nowrap!important;';
         css += '}';
 
-        // BUTTON CONTAINER — STATIC
+        /*
+         * MINIMAL BUTTON CONTAINER
+         */
 
         css += '.full-start-new .full-start-new__buttons{';
-        css += 'animation:none!important;';
+        css += enter;
+        css += 'animation-delay:.31s;';
         css += 'order:6;';
         css += 'display:flex!important;';
         css += 'justify-content:space-around!important;';
@@ -934,7 +692,9 @@
         css += 'box-shadow:none!important;';
         css += '}';
 
-        // BUTTONS
+        /*
+         * TRANSPARENT BUTTONS
+         */
 
         css += '.full-start-new .full-start__button{';
         css += 'position:relative;';
@@ -951,25 +711,34 @@
         css += 'min-width:0!important;';
         css += 'min-height:54px;';
         css += 'padding:8px 2px!important;';
+        css += 'transition:transform .22s cubic-bezier(.16,1,.3,1),background .22s ease,color .22s ease,opacity .22s ease;';
         css += 'opacity:.9;';
         css += '}';
+
+        /*
+         * REMOVE BUTTON DECORATIVE GLASS
+         */
 
         css += '.full-start-new .full-start__button:before{';
         css += 'display:none!important;';
         css += 'content:none!important;';
         css += '}';
 
-        // SIMPLE PRESS FEEDBACK
+        /*
+         * SUBTLE PRESS EFFECT
+         */
 
         css += '.full-start-new .full-start__button:active{';
-        css += 'transform:scale(.97);';
+        css += 'transform:scale(.94);';
         css += 'background:rgba(255,255,255,.075)!important;';
         css += 'border-color:transparent!important;';
         css += 'box-shadow:none!important;';
         css += 'opacity:1;';
         css += '}';
 
-        // BUTTON ICONS
+        /*
+         * BUTTON ICONS
+         */
 
         css += '.full-start-new .full-start__button svg,';
         css += '.full-start-new .full-start__button img{';
@@ -979,10 +748,13 @@
         css += 'height:22px!important;';
         css += 'margin:0 0 5px!important;';
         css += 'fill:#fff!important;';
-        css += 'filter:drop-shadow(0 2px 4px rgba(0,0,0,.6));';
+        css += 'filter:drop-shadow(0 2px 5px rgba(0,0,0,.65));';
+        css += 'transition:transform .22s ease,filter .22s ease;';
         css += '}';
 
-        // BUTTON LABELS
+        /*
+         * BUTTON LABELS
+         */
 
         css += '.full-start-new .full-start__button span{';
         css += 'position:relative;';
@@ -994,6 +766,12 @@
         css += 'font-weight:650;';
         css += 'letter-spacing:.065em;';
         css += 'text-shadow:0 1px 5px rgba(0,0,0,.8);';
+        css += 'transition:opacity .22s ease;';
+        css += '}';
+
+        css += '.full-start-new .full-start__button:active svg,';
+        css += '.full-start-new .full-start__button:active img{';
+        css += 'transform:scale(.92);';
         css += '}';
 
         css += '.full-start-new .full-start__button:active span{';
@@ -1002,24 +780,24 @@
 
         css += '}';
 
-        // REDUCED MOTION
+        /*
+         * REDUCED MOTION
+         */
 
         css += '@media (prefers-reduced-motion:reduce){';
-
-        css += '.full-start-new .full-start-new__title img.mi320-movie-logo{';
-        css += 'animation:none!important;';
-        css += 'opacity:1!important;';
-        css += 'transform:none!important;';
+        css += '.full-start-new *{';
+        css += 'animation-duration:.01ms!important;';
+        css += 'animation-iteration-count:1!important;';
+        css += 'transition-duration:.01ms!important;';
         css += '}';
-
         css += '}';
 
         style.textContent = css;
     }
 
-    // --------------------------------------------------
-    // TIME FORMAT
-    // --------------------------------------------------
+    /*
+     * TIME FORMAT
+     */
 
     function formatTime(mins) {
         if (!mins) return '';
@@ -1030,18 +808,15 @@
         return (h > 0 ? h + 'г ' : '') + m + 'хв';
     }
 
-    // --------------------------------------------------
-    // METADATA ROW
-    // --------------------------------------------------
+    /*
+     * METADATA ROW
+     */
 
     function renderMeta(container, e) {
         container.find('.plugin-meta-row').remove();
 
         var movie = e.data.movie || {};
-
-        var $metaRow = $(
-            '<div class="plugin-meta-row"></div>'
-        );
+        var $metaRow = $('<div class="plugin-meta-row"></div>');
 
         function addText(value) {
             if (
@@ -1063,7 +838,9 @@
                 .appendTo($metaRow);
         }
 
-        // YEAR
+        /*
+         * YEAR
+         */
 
         var date = movie.release_date ||
             movie.first_air_date ||
@@ -1071,7 +848,9 @@
 
         addText(date ? date.substring(0, 4) : '');
 
-        // COUNTRY
+        /*
+         * COUNTRY
+         */
 
         var country = '';
 
@@ -1092,7 +871,9 @@
 
         addText(country);
 
-        // RUNTIME
+        /*
+         * RUNTIME
+         */
 
         var runtime = movie.runtime || (
             movie.episode_run_time &&
@@ -1105,7 +886,9 @@
             addText(formatTime(runtime));
         }
 
-        // GENRES
+        /*
+         * GENRES
+         */
 
         if (movie.genres && movie.genres.length) {
             addText(
@@ -1119,13 +902,12 @@
             );
         }
 
-        // NATIVE LAMPA RATINGS
+        /*
+         * NATIVE LAMPA RATINGS
+         */
 
         var $card = container.closest('.full-start-new');
-
-        var $nativeRates = $card.find(
-            '.full-start__rates'
-        ).first();
+        var $nativeRates = $card.find('.full-start__rates').first();
 
         if (!$nativeRates.length) {
             var $rates = $card.find(
@@ -1156,10 +938,9 @@
         container.append($metaRow);
     }
 
-    // --------------------------------------------------
-    // TMDB DETAILS
-    // Studio logos only — no backdrop handling
-    // --------------------------------------------------
+    /*
+     * TMDB DETAILS
+     */
 
     function applyMovieDetailsData(
         data,
@@ -1175,7 +956,45 @@
             return;
         }
 
-        // STUDIO LOGO
+        /*
+         * MOVIE LOGO
+         */
+
+        if (
+            data.images &&
+            data.images.logos &&
+            data.images.logos.length > 0
+        ) {
+            var lang = Lampa.Storage.get('language') || 'uk';
+
+            var logo = data.images.logos.filter(function (l) {
+                return l.iso_639_1 === lang;
+            })[0] || data.images.logos.filter(function (l) {
+                return l.iso_639_1 === 'en';
+            })[0] || data.images.logos[0];
+
+            if (logo) {
+                var logoUrl = Lampa.TMDB.image(
+                    '/t/p/' +
+                    Lampa.Storage.get(
+                        'mobile_interface_logo_quality',
+                        'w500'
+                    ) +
+                    logo.file_path.replace('.svg', '.png')
+                );
+
+                $render.find('.full-start-new__title')
+                    .html(
+                        $('<img>')
+                            .attr('src', logoUrl)
+                            .attr('alt', movie.title || movie.name || '')
+                    );
+            }
+        }
+
+        /*
+         * STUDIO LOGO
+         */
 
         if (Lampa.Storage.get('mobile_interface_studios')) {
             $render.find('.studio-header-brand').remove();
@@ -1206,15 +1025,14 @@
                 );
 
                 var $brand = $(
-                    '<div class="studio-header-brand"></div>'
+                    '<div class="studio-header-brand">' +
+                    '<img src="' + studioLogoUrl +
+                    '" alt="' + (studio.name || '') +
+                    '">' +
+                    '</div>'
                 );
 
-                var $img = $('<img>').attr({
-                    src: studioLogoUrl,
-                    alt: studio.name || ''
-                });
-
-                $brand.append($img);
+                var $img = $brand.find('img');
 
                 $img.on('error', function () {
                     $brand.remove();
@@ -1239,16 +1057,65 @@
             }
         }
 
+        /*
+         * BACKDROPS
+         */
+
+        if (data.images && data.images.backdrops) {
+            var backdrops = data.images.backdrops.filter(
+                function (elem) {
+                    return elem.aspect_ratio > 1.5 &&
+                        (
+                            !elem.iso_639_1 ||
+                            elem.iso_639_1 === 'xx'
+                        );
+                }
+            );
+
+            if (backdrops.length === 0) {
+                backdrops = data.images.backdrops.filter(
+                    function (elem) {
+                        return elem.aspect_ratio > 1.5;
+                    }
+                );
+            }
+
+            if (backdrops.length > 0) {
+                backdrops.sort(function (a, b) {
+                    return (
+                        b.vote_average || 0
+                    ) - (
+                        a.vote_average || 0
+                    );
+                });
+
+                startPosterSlideshow(
+                    $render.find('.full-start-new__poster'),
+                    backdrops.slice(0, 15),
+                    renderToken
+                );
+            }
+        }
+
+        /*
+         * RECHECK DUPLICATE METADATA
+         */
+
         hideDuplicateHeaderMetadata($render);
     }
 
-    // --------------------------------------------------
-    // LOAD TMDB DETAILS
-    // --------------------------------------------------
+    /*
+     * LOAD TMDB DETAILS
+     */
 
     function loadMovieDetails(movie, $render, renderToken) {
         var movieId = movie.id;
-        var type = getMovieType(movie);
+
+        var type = (
+            movie.name ||
+            movie.first_air_date
+        ) ? 'tv' : 'movie';
+
         var cacheKey = type + ':' + movieId;
 
         currentActiveId = cacheKey;
@@ -1269,7 +1136,9 @@
         var url =
             'https://api.themoviedb.org/3/' +
             type + '/' + movieId +
-            '?api_key=' + Lampa.TMDB.key();
+            '?api_key=' + Lampa.TMDB.key() +
+            '&append_to_response=images' +
+            '&include_image_language=uk,en,null';
 
         $.ajax({
             url: url,
@@ -1303,14 +1172,111 @@
             },
 
             error: function () {
-                // TMDB error must not interrupt card rendering.
+                // Помилка TMDB не повинна порушувати роботу картки.
             }
         });
     }
 
-    // --------------------------------------------------
-    // INITIALIZATION
-    // --------------------------------------------------
+    /*
+     * POSTER SLIDESHOW
+     */
+
+    function startPosterSlideshow($poster, items, renderToken) {
+        if (
+            !Lampa.Storage.get('mobile_interface_slideshow') ||
+            !items ||
+            !items.length ||
+            !$poster ||
+            !$poster.length
+        ) {
+            return;
+        }
+
+        var index = 0;
+
+        stopSlideshow();
+
+        var intervalTime = parseInt(
+            Lampa.Storage.get(
+                'mobile_interface_slideshow_time',
+                '10000'
+            ),
+            10
+        );
+
+        if (!intervalTime || intervalTime < 1000) {
+            intervalTime = 10000;
+        }
+
+        slideshowTimer = setInterval(function () {
+            if (
+                renderToken !== activeRenderToken ||
+                !$poster[0] ||
+                !document.body.contains($poster[0])
+            ) {
+                stopSlideshow();
+                return;
+            }
+
+            index = (index + 1) % items.length;
+
+            var imgUrl = Lampa.TMDB.image(
+                '/t/p/' +
+                Lampa.Storage.get(
+                    'mobile_interface_slideshow_quality',
+                    'w780'
+                ) +
+                items[index].file_path
+            );
+
+            var nextImg = new Image();
+
+            nextImg.onload = function () {
+                if (
+                    renderToken !== activeRenderToken ||
+                    !$poster[0] ||
+                    !document.body.contains($poster[0])
+                ) {
+                    return;
+                }
+
+                var $current = $poster.find('img').first();
+
+                var $next = $('<img>')
+                    .attr('src', imgUrl)
+                    .css({
+                        opacity: 0,
+                        transition: 'opacity 1.35s ease-in-out'
+                    });
+
+                $poster.append($next);
+
+                requestAnimationFrame(function () {
+                    if (renderToken !== activeRenderToken) {
+                        return;
+                    }
+
+                    $next.css('opacity', 1);
+                    $current.css('opacity', 0);
+                });
+
+                setTimeout(function () {
+                    if ($current && $current.length) {
+                        $current.remove();
+                    }
+                }, 1450);
+            };
+
+            nextImg.onerror = function () {};
+
+            nextImg.src = imgUrl;
+
+        }, intervalTime);
+    }
+
+    /*
+     * INITIALIZATION
+     */
 
     function init() {
         Lampa.Listener.follow('full', function (e) {
@@ -1320,6 +1286,7 @@
                 e.type === 'onBeforeDestroy'
             ) {
                 activeRenderToken++;
+                stopSlideshow();
                 currentActiveId = null;
                 return;
             }
@@ -1343,6 +1310,8 @@
                 return;
             }
 
+            stopSlideshow();
+
             var renderToken = ++activeRenderToken;
             var movie = e.data.movie;
             var $render = e.object.activity.render();
@@ -1351,26 +1320,28 @@
                 return;
             }
 
-            // METADATA
+            if (window.lampa_settings) {
+                window.lampa_settings.blur_poster = false;
+            }
+
+            /*
+             * METADATA
+             */
 
             renderMeta(
                 $render.find('.full-start-new__right'),
                 e
             );
 
-            // HIDE DUPLICATE YEAR / COUNTRY
+            /*
+             * HIDE DUPLICATE YEAR/COUNTRY
+             */
 
             hideDuplicateHeaderMetadata($render);
 
-            // TMDB LOGO
-
-            displayMovieLogo(
-                movie,
-                $render,
-                renderToken
-            );
-
-            // TMDB DETAILS / STUDIO LOGO
+            /*
+             * TMDB
+             */
 
             loadMovieDetails(
                 movie,
@@ -1380,15 +1351,96 @@
         });
     }
 
-    // --------------------------------------------------
-    // SETTINGS
-    // --------------------------------------------------
+    /*
+     * SETTINGS
+     */
 
     function setupSettings() {
         Lampa.SettingsApi.addComponent({
             component: 'mobile_interface',
             name: 'Мобільний інтерфейс',
             icon: '<svg height="36" viewBox="0 0 24 24" width="36" xmlns="http://www.w3.org/2000/svg"><path d="M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z" fill="white"/></svg>'
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: 'mobile_interface',
+            param: {
+                name: 'mobile_interface_animation',
+                type: 'trigger',
+                default: true
+            },
+            field: {
+                name: 'Зум-ефект постера (Ken Burns)'
+            },
+            onChange: applyStyles
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: 'mobile_interface',
+            param: {
+                name: 'mobile_interface_ui_anim',
+                type: 'trigger',
+                default: true
+            },
+            field: {
+                name: 'Плавна анімація появи елементів'
+            },
+            onChange: applyStyles
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: 'mobile_interface',
+            param: {
+                name: 'mobile_interface_ui_anim_effect',
+                type: 'select',
+                values: {
+                    fluid: 'Apple Fluid',
+                    cyber: 'Cyber Neon',
+                    cinematic: 'Cinematic Depth',
+                    elastic: 'Elastic Spring',
+                    minimal: 'Minimal Fade'
+                },
+                default: 'cinematic'
+            },
+            field: {
+                name: 'Стиль анімації появи'
+            },
+            onChange: applyStyles
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: 'mobile_interface',
+            param: {
+                name: 'mobile_interface_slideshow',
+                type: 'trigger',
+                default: true
+            },
+            field: {
+                name: 'Автозміна фонових кадрів'
+            },
+            onChange: function () {
+                stopSlideshow();
+            }
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: 'mobile_interface',
+            param: {
+                name: 'mobile_interface_slideshow_time',
+                type: 'select',
+                values: {
+                    '10000': '10 сек',
+                    '15000': '15 сек',
+                    '20000': '20 сек'
+                },
+                default: '10000'
+            },
+            field: {
+                name: 'Інтервал зміни фону'
+            },
+            onChange: function () {
+                stopSlideshow();
+            }
         });
 
         Lampa.SettingsApi.addParam({
@@ -1408,23 +1460,6 @@
                 name: 'Висота логотипу тайтлу'
             },
             onChange: applyStyles
-        });
-
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_logo_quality',
-                type: 'select',
-                values: {
-                    w300: 'Оптимізована',
-                    w500: 'Висока',
-                    original: 'Оригінальна'
-                },
-                default: 'w500'
-            },
-            field: {
-                name: 'Якість логотипу'
-            }
         });
 
         Lampa.SettingsApi.addParam({
@@ -1492,9 +1527,9 @@
         });
     }
 
-    // --------------------------------------------------
-    // START
-    // --------------------------------------------------
+    /*
+     * START
+     */
 
     function startPlugin() {
         if (started) return;
@@ -1506,7 +1541,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.2.1 Premium Logo Animation initialized'
+            '[MOB_INTERFACE] 3.1.2 Minimal Cinematic Premium initialized'
         );
     }
 
