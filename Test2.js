@@ -10,7 +10,7 @@
      *
      * 3.1.2 CHANGES:
      * - Fixed backdrop shown strictly inside full movie/TV card and cleaned up on navigation
-     * - Clean, unmasked backdrop image with soft bottom gradient fade only
+     * - Removed backdrop-filter haze over card containers and kept clean backdrop image
      * - Removed duplicate year/country above movie logo
      * - Preserved year/country in metadata row
      * - Minimal transparent metadata design
@@ -490,10 +490,9 @@
         css += 'background:linear-gradient(';
         css += '180deg,';
         css += 'rgba(5,7,11,0) 0%,';
-        css += 'rgba(5,7,11,0) 48%,';
-        css += 'rgba(5,7,11,.22) 72%,';
-        css += 'rgba(5,7,11,.78) 92%,';
-        css += '#050608 100%';
+        css += 'rgba(5,7,11,0) 58%,';
+        css += 'rgba(5,7,11,.25) 82%,';
+        css += 'rgba(5,7,11,.85) 100%';
         css += ');';
         css += '}';
 
@@ -525,6 +524,15 @@
         /*
          * MAIN CARD
          */
+
+        css += '.full-start-new,';
+        css += '.full-start-new__body,';
+        css += '.full-start-new__right,';
+        css += '.activity__body,';
+        css += '.scroll__body{';
+        css += 'backdrop-filter:none!important;';
+        css += '-webkit-backdrop-filter:none!important;';
+        css += '}';
 
         css += '.full-start-new{';
         css += 'position:relative!important;';
