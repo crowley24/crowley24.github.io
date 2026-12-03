@@ -1,18 +1,15 @@
+
 (function () {
     'use strict';
 
     if (window.StreamHunter) return;
     window.StreamHunter = true;
 
-    var VERSION = '0.1';
+    var VERSION = '0.2';
     var API = 'https://archive.org';
 
-    // -------------------------------
-    // Допоміжні функції
-    // -------------------------------
-
     function clean(value) {
-        return String(value || '').replace(/^\s+|\s+$/g, '');
+        return String(value || '').trim();
     }
 
     function escapeHTML(value) {
@@ -37,19 +34,30 @@
         if (q >= 1080) return '1080p';
         if (q >= 720) return '720p';
         if (q >= 480) return '480p';
-        return 'Якість не визначена';
+
+        return 'Якість невідома';
     }
 
-    function allowedLicense(metadata) {
+    function licenseStatus(metadata) {
         var license = String(
             metadata.licenseurl ||
             metadata.rights ||
             ''
         ).toLowerCase();
 
-        return license.indexOf('creativecommons.org') >= 0 ||
-               license.indexOf('publicdomain') >= 0 ||
-               license.indexOf('public domain') >= 0;
+        if (
+            license.indexOf('creativecommons.org') >= 0 ||
+            license.indexOf('publicdomain') >= 0 ||
+            license.indexOf('public domain') >= 0
+        ) {
+            return 'Відкрита ліцензія';
+        }
+
+        if (license) {
+            return 'Права: ' + license;
+        }
+
+        return 'Ліцензію не вказано';
     }
 
     function request(url, success, error) {
@@ -68,14 +76,12 @@
         );
     }
 
-    // -------------------------------
-    // Екран результатів
-    // -------------------------------
-
     function HunterComponent(object) {
         var self = this;
         var movie = object.movie || {};
+
         var html = $('<div class="stream-hunter"></div>');
+
         var scroll = new Lampa.Scroll({
             mask: true,
             over: true
@@ -101,25 +107,35 @@
                 '<div style="font-size:1.4em;font-weight:bold">' +
                 'STREAM HUNTER</div>' +
                 '<div style="opacity:.65;margin-top:10px">' +
-                'Шукаю: ' + escapeHTML(title) +
-                '</div></div>'
+                'Пошук: ' + escapeHTML(title) +
+                '</div>' +
+                '<div style="opacity:.5;margin-top:8px">' +
+                'Internet Archive</div>' +
+                '</div>'
             );
 
             scroll.append(html);
             this.start();
+
             search();
 
             return scroll.render();
         };
 
         function search() {
-            var query = 'title:("' + title.replace(/"/g, '') +
+            if (!title) {
+                showEmpty('Не вдалося визначити назву фільму');
+                return;
+            }
+
+            var query = 'title:("' +
+                title.replace(/"/g, '') +
                 '") AND mediatype:movies';
 
             var url = API +
                 '/advancedsearch.php?q=' +
                 encodeURIComponent(query) +
-                '&fl[]=identifier,title,year&rows=12&page=1&output=json';
+                '&fl[]=identifier,title,year&rows=15&page=1&output=json';
 
             request(url, function (data) {
                 var docs = data &&
@@ -133,6 +149,7 @@
                 }
 
                 loadMetadata(docs, 0);
+
             }, function () {
                 showEmpty('Помилка з’єднання з Internet Archive');
             });
@@ -148,47 +165,44 @@
 
             var item = docs[index];
 
-            request(
-                API + '/metadata/' + encodeURIComponent(item.identifier),
-                function (data) {
-                    var metadata = data && data.metadata
-                        ? data.metadata : {};
+            var metadataURL = API +
+                '/metadata/' +
+                encodeURIComponent(item.identifier);
 
-                    // Не показуємо матеріали без відомої
-                    // відкритої ліцензії
-                    if (allowedLicense(metadata)) {
-                        var files = data.files || [];
+            request(metadataURL, function (data) {
+                var metadata = data && data.metadata
+                    ? data.metadata : {};
 
-                        files.forEach(function (file) {
-                            var name = file.name || '';
+                var files = data && data.files
+                    ? data.files : [];
 
-                            if (!/\.(mp4|mkv|webm|m4v)$/i.test(name)) {
-                                return;
-                            }
+                files.forEach(function (file) {
+                    var name = file.name || '';
 
-                            if (file.source === 'metadata') return;
-
-                            var q = quality(name);
-
-                            results.push({
-                                title: item.title || metadata.title || title,
-                                year: item.year || year,
-                                identifier: item.identifier,
-                                filename: name,
-                                quality: q,
-                                size: Number(file.size || 0),
-                                server: data.d1,
-                                dir: data.dir
-                            });
-                        });
+                    if (!/\.(mp4|mkv|webm|m4v)$/i.test(name)) {
+                        return;
                     }
 
-                    loadMetadata(docs, index + 1);
-                },
-                function () {
-                    loadMetadata(docs, index + 1);
-                }
-            );
+                    if (file.source === 'metadata') return;
+
+                    results.push({
+                        title: item.title || metadata.title || title,
+                        year: item.year || year,
+                        identifier: item.identifier,
+                        filename: name,
+                        quality: quality(name),
+                        size: Number(file.size || 0),
+                        license: licenseStatus(metadata),
+                        server: data.d1,
+                        dir: data.dir
+                    });
+                });
+
+                loadMetadata(docs, index + 1);
+
+            }, function () {
+                loadMetadata(docs, index + 1);
+            });
         }
 
         function showEmpty(message) {
@@ -215,9 +229,7 @@
             html.empty();
 
             if (!results.length) {
-                showEmpty(
-                    'Не знайдено відео з підтвердженою відкритою ліцензією.'
-                );
+                showEmpty('Відеофайлів не знайдено');
                 return;
             }
 
@@ -232,25 +244,28 @@
                     ? (file.size / 1073741824).toFixed(2) + ' GB'
                     : 'Розмір невідомий';
 
-                var label = qualityName(file.quality);
-
                 var item = $(
                     '<div class="selector" style="' +
-                    'padding:16px 20px;margin:8px 15px;' +
+                    'padding:16px 20px;' +
+                    'margin:8px 15px;' +
                     'background:rgba(255,255,255,.08);' +
                     'border-radius:8px">' +
                     '<div style="font-size:1.1em;font-weight:bold"></div>' +
                     '<div style="opacity:.65;margin-top:6px"></div>' +
+                    '<div style="opacity:.5;font-size:.85em;margin-top:5px"></div>' +
                     '</div>'
                 );
 
                 item.children().eq(0).text(
-                    label + ' — ' + file.title
+                    qualityName(file.quality) +
+                    ' — ' + file.title
                 );
 
                 item.children().eq(1).text(
                     file.year + ' • ' + size
                 );
+
+                item.children().eq(2).text(file.license);
 
                 item.on('hover:enter', function () {
                     play(file);
@@ -269,13 +284,19 @@
 
         function play(file) {
             if (!file.server || !file.dir) {
-                Lampa.Noty.show('Не вдалося отримати адресу відео');
+                Lampa.Noty.show(
+                    'Не вдалося отримати адресу відео'
+                );
                 return;
             }
 
-            var url = 'https://' + file.server +
+            var url = 'https://' +
+                file.server +
                 file.dir + '/' +
-                encodeURIComponent(file.filename);
+                file.filename
+                    .split('/')
+                    .map(encodeURIComponent)
+                    .join('/');
 
             Lampa.Player.play({
                 url: url,
@@ -287,21 +308,32 @@
         this.start = function () {
             Lampa.Controller.add('content', {
                 toggle: function () {
-                    Lampa.Controller.collectionSet(scroll.render());
-                    Lampa.Controller.collectionFocus(false, scroll.render());
+                    Lampa.Controller.collectionSet(
+                        scroll.render()
+                    );
+
+                    Lampa.Controller.collectionFocus(
+                        false,
+                        scroll.render()
+                    );
                 },
+
                 up: function () {
                     Navigator.move('up');
                 },
+
                 down: function () {
                     Navigator.move('down');
                 },
+
                 left: function () {
                     Navigator.move('left');
                 },
+
                 right: function () {
                     Navigator.move('right');
                 },
+
                 back: function () {
                     Lampa.Activity.backward();
                 }
@@ -324,22 +356,21 @@
         };
     }
 
-    // -------------------------------
-    // Реєстрація компонента
-    // -------------------------------
-
-    Lampa.Component.add('stream_hunter', HunterComponent);
-
-    // -------------------------------
-    // Кнопка в картці фільму
-    // -------------------------------
+    Lampa.Component.add(
+        'stream_hunter',
+        HunterComponent
+    );
 
     function addButton(e) {
-        if (!e || !e.data || !e.data.movie || !e.object) return;
+        if (!e || !e.data || !e.data.movie || !e.object) {
+            return;
+        }
 
         var root = e.object.activity.render();
 
-        if (root.find('.view--stream-hunter').length) return;
+        if (root.find('.view--stream-hunter').length) {
+            return;
+        }
 
         var button = $(
             '<div class="full-start__button selector view--stream-hunter">' +
@@ -383,6 +414,8 @@
         }
     });
 
-    console.log('[Stream Hunter] Loaded v' + VERSION);
+    console.log(
+        '[Stream Hunter] Loaded v' + VERSION
+    );
 
 })();
