@@ -1,58 +1,47 @@
-
 (function () {
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.2.0
-     * Fixed Cinematic Background
+     * MOB_INTERFACE 3.2.1
+     * Fixed Cinematic Background + automatic cleanup
      * Lampa Mobile
-     *
-     * - Fixed background independent of scrolling
-     * - Content scrolls above background
-     * - TMDB movie logos
-     * - Studio logos
-     * - TMDB backdrop slideshow
-     * - Ken Burns effect
-     * - Native Lampa ratings
-     * - Minimal metadata and buttons
      */
 
-    if (window.MOB_INTERFACE_V320_READY) return;
-    window.MOB_INTERFACE_V320_READY = true;
+    if (window.MOB_INTERFACE_V321_READY) return;
+    window.MOB_INTERFACE_V321_READY = true;
 
     var started = false;
     var activeRenderToken = 0;
-    var detailsCache = {};
     var currentActiveId = null;
+    var detailsCache = {};
     var slideshowTimer = null;
     var backgroundElement = null;
     var backgroundImage = null;
     var backgroundImageNext = null;
+    var activeCardElement = null;
+    var domObserver = null;
+    var cleanupFrame = null;
 
-    var settings_list = [
-        { id: 'mobile_interface_animation', default: true },
-        { id: 'mobile_interface_ui_anim', default: true },
-        { id: 'mobile_interface_ui_anim_effect', default: 'cinematic' },
-        { id: 'mobile_interface_slideshow', default: true },
-        { id: 'mobile_interface_slideshow_time', default: '10000' },
-        { id: 'mobile_interface_slideshow_quality', default: 'w780' },
-        { id: 'mobile_interface_logo_size_v2', default: '125' },
-        { id: 'mobile_interface_logo_quality', default: 'w500' },
-        { id: 'mobile_interface_show_tagline', default: true },
-        { id: 'mobile_interface_blocks_gap', default: '8px' },
-        { id: 'mobile_interface_ratings_size', default: '0.45em' },
-        { id: 'mobile_interface_studios', default: true }
+    var settings = [
+        { id: 'mobile_interface_animation', value: true },
+        { id: 'mobile_interface_ui_anim', value: true },
+        { id: 'mobile_interface_ui_anim_effect', value: 'cinematic' },
+        { id: 'mobile_interface_slideshow', value: true },
+        { id: 'mobile_interface_slideshow_time', value: '10000' },
+        { id: 'mobile_interface_slideshow_quality', value: 'w780' },
+        { id: 'mobile_interface_logo_size_v2', value: '125' },
+        { id: 'mobile_interface_logo_quality', value: 'w500' },
+        { id: 'mobile_interface_show_tagline', value: true },
+        { id: 'mobile_interface_blocks_gap', value: '8px' },
+        { id: 'mobile_interface_ratings_size', value: '0.45em' },
+        { id: 'mobile_interface_studios', value: true }
     ];
 
-    settings_list.forEach(function (opt) {
-        if (Lampa.Storage.get(opt.id, 'unset') === 'unset') {
-            Lampa.Storage.set(opt.id, opt.default);
+    settings.forEach(function (item) {
+        if (Lampa.Storage.get(item.id, 'unset') === 'unset') {
+            Lampa.Storage.set(item.id, item.value);
         }
     });
-
-    /* ----------------------------------
-       BACKGROUND LAYER
-    ---------------------------------- */
 
     function stopSlideshow() {
         if (slideshowTimer) {
@@ -64,27 +53,30 @@
     function removeFixedBackground() {
         stopSlideshow();
 
-        if (backgroundElement) {
-            backgroundElement.remove();
+        if (backgroundElement && backgroundElement.parentNode) {
+            backgroundElement.parentNode.removeChild(backgroundElement);
         }
 
         backgroundElement = null;
         backgroundImage = null;
         backgroundImageNext = null;
+        activeCardElement = null;
     }
 
-    function createFixedBackground() {
+    function createFixedBackground(cardElement) {
         removeFixedBackground();
+
+        activeCardElement = cardElement || null;
 
         backgroundElement = document.createElement('div');
         backgroundElement.className = 'mi-fixed-background';
-        backgroundElement.id = 'mi-fixed-background';
+        backgroundElement.setAttribute('aria-hidden', 'true');
 
         backgroundImage = document.createElement('img');
-        backgroundImage.className = 'mi-fixed-background__image active';
+        backgroundImage.className = 'mi-fixed-background__image visible';
 
         backgroundImageNext = document.createElement('img');
-        backgroundImageNext.className = 'mi-fixed-background__image next';
+        backgroundImageNext.className = 'mi-fixed-background__image';
 
         var gradient = document.createElement('div');
         gradient.className = 'mi-fixed-background__gradient';
@@ -94,16 +86,48 @@
         backgroundElement.appendChild(gradient);
 
         document.body.appendChild(backgroundElement);
+    }
 
-        return backgroundElement;
+    /*
+     * Cleanup guard:
+     * The fixed background is removed as soon as the card's DOM node
+     * is detached by Lampa.
+     */
+    function checkCardPresence() {
+        if (!activeCardElement) return;
+
+        if (
+            !document.body.contains(activeCardElement) ||
+            !activeCardElement.getClientRects().length
+        ) {
+            removeFixedBackground();
+            activeRenderToken++;
+            currentActiveId = null;
+        }
+    }
+
+    function startDomObserver() {
+        if (domObserver || !document.body) return;
+
+        domObserver = new MutationObserver(function () {
+            if (cleanupFrame) return;
+
+            cleanupFrame = requestAnimationFrame(function () {
+                cleanupFrame = null;
+                checkCardPresence();
+            });
+        });
+
+        domObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class', 'style', 'hidden']
+        });
     }
 
     function setFixedBackground(url, token) {
-        if (!url || token !== activeRenderToken) return;
-
-        if (!backgroundElement || !document.body.contains(backgroundElement)) {
-            createFixedBackground();
-        }
+        if (!url || token !== activeRenderToken || !backgroundElement) return;
 
         var preload = new Image();
 
@@ -118,20 +142,17 @@
             backgroundImageNext.classList.add('visible');
             backgroundImage.classList.remove('visible');
 
-            var oldImage = backgroundImage;
-
+            var old = backgroundImage;
             backgroundImage = backgroundImageNext;
-            backgroundImageNext = oldImage;
-
+            backgroundImageNext = old;
             backgroundImageNext.classList.remove('visible');
         };
 
         preload.onerror = function () {};
-
         preload.src = url;
     }
 
-    function startPosterSlideshow(items, renderToken) {
+    function startPosterSlideshow(items, token) {
         stopSlideshow();
 
         if (
@@ -140,27 +161,22 @@
             items.length < 2
         ) return;
 
-        var intervalTime = parseInt(
-            Lampa.Storage.get(
-                'mobile_interface_slideshow_time',
-                '10000'
-            ),
+        var interval = parseInt(
+            Lampa.Storage.get('mobile_interface_slideshow_time', '10000'),
             10
         );
 
-        if (!intervalTime || intervalTime < 1000) {
-            intervalTime = 10000;
-        }
+        if (!interval || interval < 1000) interval = 10000;
 
         var index = 0;
 
         slideshowTimer = setInterval(function () {
             if (
-                renderToken !== activeRenderToken ||
-                !backgroundElement ||
-                !document.body.contains(backgroundElement)
+                token !== activeRenderToken ||
+                !activeCardElement ||
+                !document.body.contains(activeCardElement)
             ) {
-                stopSlideshow();
+                removeFixedBackground();
                 return;
             }
 
@@ -175,18 +191,12 @@
                 items[index].file_path
             );
 
-            setFixedBackground(url, renderToken);
-
-        }, intervalTime);
+            setFixedBackground(url, token);
+        }, interval);
     }
 
-    /* ----------------------------------
-       IMAGE ANALYSIS
-    ---------------------------------- */
-
-    function isImageDark(imgSrc, callback) {
+    function isImageDark(src, callback) {
         var img = new Image();
-
         img.crossOrigin = 'Anonymous';
 
         img.onload = function () {
@@ -194,46 +204,30 @@
                 var canvas = document.createElement('canvas');
                 var ctx = canvas.getContext('2d');
 
-                canvas.width = 40;
-                canvas.height = 40;
-
+                canvas.width = canvas.height = 40;
                 ctx.drawImage(img, 0, 0, 40, 40);
 
-                var data = ctx.getImageData(
-                    0, 0, 40, 40
-                ).data;
-
-                var brightness = 0;
-                var hasColor = false;
+                var pixels = ctx.getImageData(0, 0, 40, 40).data;
+                var total = 0;
                 var count = 0;
+                var hasColor = false;
 
-                for (var i = 0; i < data.length; i += 4) {
-                    if (data[i + 3] < 50) continue;
+                for (var i = 0; i < pixels.length; i += 4) {
+                    if (pixels[i + 3] < 50) continue;
 
-                    var r = data[i];
-                    var g = data[i + 1];
-                    var b = data[i + 2];
+                    var r = pixels[i];
+                    var g = pixels[i + 1];
+                    var b = pixels[i + 2];
 
-                    brightness += (
-                        r * 299 + g * 587 + b * 114
-                    ) / 1000;
-
+                    total += (r * 299 + g * 587 + b * 114) / 1000;
                     count++;
 
-                    if (
-                        Math.max(r, g, b) -
-                        Math.min(r, g, b) > 30
-                    ) {
+                    if (Math.max(r, g, b) - Math.min(r, g, b) > 30) {
                         hasColor = true;
                     }
                 }
 
-                callback(
-                    count > 0 &&
-                    brightness / count < 110 &&
-                    !hasColor
-                );
-
+                callback(count > 0 && total / count < 110 && !hasColor);
             } catch (e) {
                 callback(false);
             }
@@ -243,44 +237,34 @@
             callback(false);
         };
 
-        img.src = imgSrc;
+        img.src = src;
     }
 
-    /* ----------------------------------
-       DUPLICATE HEADER CLEANUP
-    ---------------------------------- */
-
     function hideDuplicateHeaderMetadata($render) {
-        var $right = $render.find(
-            '.full-start-new__right'
-        ).first();
+        var $right = $render.find('.full-start-new__right').first();
 
         if (!$right.length) return;
 
-        var title = $right.find(
-            '.full-start-new__title'
-        ).first()[0];
+        var title = $right.find('.full-start-new__title').first()[0];
 
         if (!title) return;
 
         $right.children().each(function () {
-            var element = this;
+            var el = this;
 
             if (
-                element === title ||
-                element.classList.contains('plugin-meta-row') ||
-                element.classList.contains('full-start-new__tagline') ||
-                element.classList.contains('full-start-new__buttons') ||
-                element.classList.contains('studio-header-brand')
+                el === title ||
+                el.classList.contains('plugin-meta-row') ||
+                el.classList.contains('full-start-new__tagline') ||
+                el.classList.contains('full-start-new__buttons') ||
+                el.classList.contains('studio-header-brand')
             ) return;
 
-            if (
-                element.querySelector(
-                    '.full-start-new__title, .full-start-new__buttons'
-                )
-            ) return;
+            if (el.querySelector(
+                '.full-start-new__title, .full-start-new__buttons'
+            )) return;
 
-            var text = (element.textContent || '')
+            var text = (el.textContent || '')
                 .replace(/\s+/g, ' ')
                 .trim();
 
@@ -290,24 +274,14 @@
                 !/\b(?:19|20)\d{2}\b/.test(text)
             ) return;
 
-            var position = element.compareDocumentPosition(title);
-
-            if (position & 4) {
-                element.classList.add(
-                    'mi320-header-meta-hidden'
-                );
+            if (el.compareDocumentPosition(title) & 4) {
+                el.classList.add('mi321-header-meta-hidden');
             }
         });
     }
 
-    /* ----------------------------------
-       STYLES
-    ---------------------------------- */
-
     function applyStyles() {
-        var style = document.getElementById(
-            'mobile-interface-styles'
-        );
+        var style = document.getElementById('mobile-interface-styles');
 
         if (!style) {
             style = document.createElement('style');
@@ -315,15 +289,10 @@
             document.head.appendChild(style);
         }
 
-        var posterAnim = Lampa.Storage.get(
-            'mobile_interface_animation'
-        );
+        var posterAnim = Lampa.Storage.get('mobile_interface_animation');
+        var uiAnim = Lampa.Storage.get('mobile_interface_ui_anim');
 
-        var uiAnim = Lampa.Storage.get(
-            'mobile_interface_ui_anim'
-        );
-
-        var animEffect = Lampa.Storage.get(
+        var effect = Lampa.Storage.get(
             'mobile_interface_ui_anim_effect',
             'cinematic'
         );
@@ -337,7 +306,7 @@
             'mobile_interface_show_tagline'
         );
 
-        var blocksGap = Lampa.Storage.get(
+        var gap = Lampa.Storage.get(
             'mobile_interface_blocks_gap',
             '8px'
         );
@@ -347,7 +316,7 @@
             '0.45em'
         );
 
-        var validAnimations = [
+        var effects = [
             'fluid',
             'cyber',
             'cinematic',
@@ -355,84 +324,37 @@
             'minimal'
         ];
 
-        if (validAnimations.indexOf(animEffect) === -1) {
-            animEffect = 'cinematic';
+        if (effects.indexOf(effect) === -1) {
+            effect = 'cinematic';
         }
 
-        var timing = animEffect === 'elastic'
+        var timing = effect === 'elastic'
             ? 'cubic-bezier(0.34,1.56,0.64,1)'
             : 'cubic-bezier(0.16,1,0.3,1)';
 
         var enter = uiAnim
-            ? 'animation:anim_' + animEffect +
-              ' .8s ' + timing + ' both;'
+            ? 'animation:anim_' + effect + ' .8s ' + timing + ' both;'
             : '';
 
         var css = '';
 
-        /* ANIMATIONS */
+        css += '@keyframes kenBurnsEffect{0%{transform:scale(1)}50%{transform:scale(1.075)}100%{transform:scale(1)}}';
 
-        css += '@keyframes kenBurnsEffect{';
-        css += '0%{transform:scale(1)}';
-        css += '50%{transform:scale(1.075)}';
-        css += '100%{transform:scale(1)}';
-        css += '}';
+        css += '@keyframes anim_fluid{0%{opacity:0;transform:translate3d(0,22px,0) scale(.97);filter:blur(7px)}100%{opacity:1;transform:none;filter:blur(0)}}';
 
-        css += '@keyframes anim_fluid{';
-        css += '0%{opacity:0;transform:translate3d(0,22px,0) scale(.97);filter:blur(7px)}';
-        css += '100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}';
-        css += '}';
+        css += '@keyframes anim_cyber{0%{opacity:0;transform:translate3d(-24px,0,0);filter:brightness(1.4)}100%{opacity:1;transform:none;filter:brightness(1)}}';
 
-        css += '@keyframes anim_cyber{';
-        css += '0%{opacity:0;transform:translate3d(-24px,0,0);filter:brightness(1.4)}';
-        css += '100%{opacity:1;transform:translate3d(0,0,0);filter:brightness(1)}';
-        css += '}';
+        css += '@keyframes anim_cinematic{0%{opacity:0;transform:translate3d(0,18px,0) scale(1.025);filter:blur(6px)}100%{opacity:1;transform:none;filter:blur(0)}}';
 
-        css += '@keyframes anim_cinematic{';
-        css += '0%{opacity:0;transform:translate3d(0,18px,0) scale(1.025);filter:blur(6px)}';
-        css += '100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}';
-        css += '}';
+        css += '@keyframes anim_elastic{0%{opacity:0;transform:scale(.88)}75%{opacity:1;transform:scale(1.025)}100%{opacity:1;transform:scale(1)}}';
 
-        css += '@keyframes anim_elastic{';
-        css += '0%{opacity:0;transform:scale(.88)}';
-        css += '75%{opacity:1;transform:scale(1.025)}';
-        css += '100%{opacity:1;transform:scale(1)}';
-        css += '}';
-
-        css += '@keyframes anim_minimal{';
-        css += '0%{opacity:0;transform:translateY(9px)}';
-        css += '100%{opacity:1;transform:translateY(0)}';
-        css += '}';
+        css += '@keyframes anim_minimal{0%{opacity:0;transform:translateY(9px)}100%{opacity:1;transform:translateY(0)}}';
 
         css += '@media screen and (max-width:480px){';
 
-        /* FIXED BACKGROUND */
+        css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
 
-        css += '.mi-fixed-background{';
-        css += 'position:fixed!important;';
-        css += 'top:0!important;';
-        css += 'left:0!important;';
-        css += 'right:0!important;';
-        css += 'width:100%!important;';
-        css += 'height:100vh!important;';
-        css += 'height:100dvh!important;';
-        css += 'overflow:hidden!important;';
-        css += 'pointer-events:none!important;';
-        css += 'z-index:0!important;';
-        css += 'background:#050608!important;';
-        css += 'contain:layout paint;';
-        css += '}';
-
-        css += '.mi-fixed-background__image{';
-        css += 'position:absolute!important;';
-        css += 'inset:0!important;';
-        css += 'width:100%!important;';
-        css += 'height:100%!important;';
-        css += 'object-fit:cover!important;';
-        css += 'object-position:center top!important;';
-        css += 'opacity:0;';
-        css += 'transition:opacity 1.35s ease-in-out!important;';
-        css += 'filter:saturate(1.06) contrast(1.045);';
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center top!important;opacity:0;transition:opacity 1.35s ease-in-out!important;filter:saturate(1.06) contrast(1.045);';
 
         if (posterAnim) {
             css += 'animation:kenBurnsEffect 28s ease-in-out infinite;';
@@ -440,327 +362,68 @@
 
         css += '}';
 
-        css += '.mi-fixed-background__image.visible{';
-        css += 'opacity:1!important;';
-        css += '}';
+        css += '.mi-fixed-background__image.visible{opacity:1!important;}';
 
-        css += '.mi-fixed-background__gradient{';
-        css += 'position:absolute;';
-        css += 'inset:0;';
-        css += 'z-index:2;';
-        css += 'pointer-events:none;';
-        css += 'background:linear-gradient(';
-        css += '180deg,';
-        css += 'rgba(5,7,11,.04) 0%,';
-        css += 'rgba(5,7,11,.08) 30%,';
-        css += 'rgba(5,7,11,.35) 53%,';
-        css += 'rgba(5,7,11,.82) 76%,';
-        css += '#050608 100%';
-        css += ');';
-        css += '}';
+        css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.04) 0%,rgba(5,7,11,.08) 30%,rgba(5,7,11,.35) 53%,rgba(5,7,11,.82) 76%,#050608 100%);}';
 
-        /* MAIN CARD */
+        css += '.full-start-new{position:relative!important;z-index:1!important;isolation:isolate;background:transparent!important;}';
 
-        css += '.full-start-new{';
-        css += 'position:relative!important;';
-        css += 'z-index:1!important;';
-        css += 'isolation:isolate;';
-        css += 'background:transparent!important;';
-        css += '}';
+        css += '.full-start-new .full-start__reactions,.full-start-new [class*="reactions"]{display:none!important;}';
 
-        css += '.full-start-new .full-start__reactions,';
-        css += '.full-start-new [class*="reactions"]{';
-        css += 'display:none!important;';
-        css += '}';
+        css += '.full-start-new .mi321-header-meta-hidden{display:none!important;}';
 
-        /* HIDE DUPLICATE METADATA */
+        css += '.full-start-new .full-start__age,.full-start-new .full-start-new__age,.full-start-new [class*="age"],.full-start-new [class*="pg"]{display:none!important;}';
 
-        css += '.full-start-new .mi320-header-meta-hidden{';
-        css += 'display:none!important;';
-        css += '}';
+        css += '.full-start-new .full-start-new__status,.full-start-new .full-start__status,.full-start-new .full-start-new__details,.full-start-new .full-start__info{display:none!important;}';
 
-        /* HIDE AGE RATING */
+        css += '.full-start-new .full-start-new__poster{position:relative!important;height:62vh!important;min-height:390px;overflow:hidden!important;background:transparent!important;z-index:1!important;}';
 
-        css += '.full-start-new .full-start__age,';
-        css += '.full-start-new .full-start-new__age,';
-        css += '.full-start-new [class*="age"],';
-        css += '.full-start-new [class*="pg"]{';
-        css += 'display:none!important;';
-        css += '}';
+        css += '.full-start-new .full-start-new__poster img{opacity:0!important;visibility:hidden!important;}';
 
-        css += '.full-start-new .full-start-new__status,';
-        css += '.full-start-new .full-start__status,';
-        css += '.full-start-new .full-start-new__details,';
-        css += '.full-start-new .full-start__info{';
-        css += 'display:none!important;';
-        css += '}';
+        css += '.full-start-new .full-start-new__poster:after{display:none!important;}';
 
-        /* POSTER PLACEHOLDER
-           Keeps original Lampa layout height.
-           Actual image is displayed in fixed layer.
-        */
+        css += '.full-start-new .full-start-new__right{position:relative!important;z-index:3!important;display:flex!important;flex-direction:column!important;align-items:center!important;gap:' + gap + '!important;padding:0 14px!important;margin-top:-168px!important;background:transparent!important;}';
 
-        css += '.full-start-new .full-start-new__poster{';
-        css += 'position:relative!important;';
-        css += 'height:62vh!important;';
-        css += 'min-height:390px;';
-        css += 'overflow:hidden!important;';
-        css += 'background:transparent!important;';
-        css += 'z-index:1!important;';
-        css += '}';
+        css += '.full-start-new .studio-header-brand{' + enter + 'animation-delay:.04s;order:1;width:100%;display:flex;justify-content:center;align-items:center;margin:0 0 2px!important;min-height:20px;}';
 
-        css += '.full-start-new .full-start-new__poster img{';
-        css += 'opacity:0!important;';
-        css += 'visibility:hidden!important;';
-        css += '}';
+        css += '.full-start-new .studio-header-brand img{height:20px!important;width:auto;max-width:120px;object-fit:contain;opacity:.94;filter:drop-shadow(0 2px 8px rgba(0,0,0,.95));}';
 
-        css += '.full-start-new .full-start-new__poster:after{';
-        css += 'display:none!important;';
-        css += '}';
+        css += '.full-start-new .studio-header-brand img.is-dark-logo{filter:brightness(0) invert(1) drop-shadow(0 2px 6px rgba(0,0,0,.8))!important;}';
 
-        /* CONTENT ABOVE BACKGROUND */
+        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;}';
 
-        css += '.full-start-new .full-start-new__right{';
-        css += 'position:relative!important;';
-        css += 'z-index:3!important;';
-        css += 'display:flex!important;';
-        css += 'flex-direction:column!important;';
-        css += 'align-items:center!important;';
-        css += 'gap:' + blocksGap + '!important;';
-        css += 'padding:0 14px!important;';
-        css += 'margin-top:-168px!important;';
-        css += 'background:transparent!important;';
-        css += '}';
+        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0!important;}';
 
-        /* STUDIO LOGO */
+        css += '.full-start-new .full-start-new__tagline{' + enter + 'animation-delay:.17s;order:3;display:' + (showTagline ? 'block' : 'none') + '!important;max-width:90%;margin:1px 0 2px!important;text-align:center!important;font-family:Georgia,serif!important;font-size:.91em!important;line-height:1.5!important;font-style:italic!important;font-weight:400!important;letter-spacing:.025em;color:rgba(255,255,255,.82)!important;text-shadow:0 2px 12px rgba(0,0,0,.95);}';
 
-        css += '.full-start-new .studio-header-brand{';
-        css += enter;
-        css += 'animation-delay:.04s;';
-        css += 'order:1;';
-        css += 'width:100%;';
-        css += 'display:flex;';
-        css += 'justify-content:center;';
-        css += 'align-items:center;';
-        css += 'margin:0 0 2px!important;';
-        css += 'min-height:20px;';
-        css += '}';
+        css += '.full-start-new .plugin-meta-row{' + enter + 'animation-delay:.23s;order:4;width:100%;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px 9px;margin:4px 0 0!important;padding:3px 0;box-sizing:border-box;background:transparent!important;border:none!important;box-shadow:none!important;font-family:Inter,-apple-system,system-ui,sans-serif;font-size:calc(' + ratingSize + ' * 2.25);line-height:1.5;color:rgba(255,255,255,.91);text-shadow:0 1px 5px rgba(0,0,0,.9);}';
 
-        css += '.full-start-new .studio-header-brand img{';
-        css += 'height:20px!important;';
-        css += 'width:auto;';
-        css += 'max-width:120px;';
-        css += 'object-fit:contain;';
-        css += 'opacity:.94;';
-        css += 'filter:drop-shadow(0 2px 8px rgba(0,0,0,.95));';
-        css += '}';
+        css += '.full-start-new .plugin-meta-row .info-text-item{font-size:.88em;font-weight:500;text-align:center;letter-spacing:.025em;opacity:.94;}';
 
-        css += '.full-start-new .studio-header-brand img.is-dark-logo{';
-        css += 'filter:brightness(0) invert(1) drop-shadow(0 2px 6px rgba(0,0,0,.8))!important;';
-        css += '}';
+        css += '.full-start-new .plugin-meta-row .info-separator{display:inline-block;width:1px;height:11px;background:rgba(255,255,255,.38);margin:0 1px;font-size:0;}';
 
-        /* MOVIE LOGO */
+        css += '.full-start-new .plugin-meta-row .full-start__rates{display:inline-flex!important;align-items:center;justify-content:center;gap:9px;margin:0!important;padding:0!important;background:none!important;}';
 
-        css += '.full-start-new .full-start-new__title{';
-        css += enter;
-        css += 'animation-delay:.1s;';
-        css += 'order:2;';
-        css += 'width:100%!important;';
-        css += 'min-height:60px;';
-        css += 'display:flex!important;';
-        css += 'justify-content:center!important;';
-        css += 'align-items:center!important;';
-        css += 'margin:0!important;';
-        css += 'overflow:visible!important;';
-        css += '}';
+        css += '.full-start-new .plugin-meta-row .rate--tmdb,.full-start-new .plugin-meta-row .rate--imdb,.full-start-new .plugin-meta-row .rate--kp{display:inline-flex!important;align-items:center;margin:0!important;padding:0!important;font-size:.9em!important;white-space:nowrap!important;}';
 
-        css += '.full-start-new .full-start-new__title img{';
-        css += 'display:block;';
-        css += 'height:auto!important;';
-        css += 'max-height:' + logoHeight + 'px!important;';
-        css += 'width:auto!important;';
-        css += 'max-width:90vw!important;';
-        css += 'object-fit:contain!important;';
-        css += 'filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));';
-        css += 'margin:0!important;';
-        css += '}';
+        css += '.full-start-new .full-start-new__buttons{' + enter + 'animation-delay:.31s;order:6;display:flex!important;justify-content:space-around!important;align-items:center!important;gap:7px;width:100%!important;padding:3px 0 0!important;box-sizing:border-box!important;margin:7px 0 0!important;background:transparent!important;border:none!important;box-shadow:none!important;}';
 
-        /* TAGLINE */
+        css += '.full-start-new .full-start__button{position:relative;overflow:hidden;background:transparent!important;border:1px solid transparent!important;border-radius:12px!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;flex:1 1 0!important;min-width:0!important;min-height:54px;padding:8px 2px!important;transition:transform .22s ease,opacity .22s ease;opacity:.9;}';
 
-        css += '.full-start-new .full-start-new__tagline{';
-        css += enter;
-        css += 'animation-delay:.17s;';
-        css += 'order:3;';
-        css += 'display:' + (showTagline ? 'block' : 'none') + '!important;';
-        css += 'max-width:90%;';
-        css += 'margin:1px 0 2px!important;';
-        css += 'text-align:center!important;';
-        css += 'font-family:Georgia,serif!important;';
-        css += 'font-size:.91em!important;';
-        css += 'line-height:1.5!important;';
-        css += 'font-style:italic!important;';
-        css += 'font-weight:400!important;';
-        css += 'letter-spacing:.025em;';
-        css += 'color:rgba(255,255,255,.82)!important;';
-        css += 'text-shadow:0 2px 12px rgba(0,0,0,.95);';
-        css += '}';
+        css += '.full-start-new .full-start__button:before{display:none!important;content:none!important;}';
 
-        /* METADATA */
+        css += '.full-start-new .full-start__button:active{transform:scale(.94);background:rgba(255,255,255,.075)!important;opacity:1;}';
 
-        css += '.full-start-new .plugin-meta-row{';
-        css += enter;
-        css += 'animation-delay:.23s;';
-        css += 'order:4;';
-        css += 'width:100%;';
-        css += 'display:flex;';
-        css += 'justify-content:center;';
-        css += 'align-items:center;';
-        css += 'flex-wrap:wrap;';
-        css += 'gap:7px 9px;';
-        css += 'margin:4px 0 0!important;';
-        css += 'padding:3px 0;';
-        css += 'box-sizing:border-box;';
-        css += 'background:transparent!important;';
-        css += 'border:none!important;';
-        css += 'box-shadow:none!important;';
-        css += 'font-family:Inter,-apple-system,system-ui,sans-serif;';
-        css += 'font-size:calc(' + ratingSize + ' * 2.25);';
-        css += 'line-height:1.5;';
-        css += 'color:rgba(255,255,255,.91);';
-        css += 'text-shadow:0 1px 5px rgba(0,0,0,.9);';
-        css += '}';
+        css += '.full-start-new .full-start__button svg,.full-start-new .full-start__button img{position:relative;z-index:1;width:22px!important;height:22px!important;margin:0 0 5px!important;fill:#fff!important;filter:drop-shadow(0 2px 5px rgba(0,0,0,.65));}';
 
-        css += '.full-start-new .plugin-meta-row .info-text-item{';
-        css += 'font-size:.88em;';
-        css += 'font-weight:500;';
-        css += 'text-align:center;';
-        css += 'letter-spacing:.025em;';
-        css += 'opacity:.94;';
-        css += '}';
-
-        css += '.full-start-new .plugin-meta-row .info-separator{';
-        css += 'display:inline-block;';
-        css += 'width:1px;';
-        css += 'height:11px;';
-        css += 'background:rgba(255,255,255,.38);';
-        css += 'margin:0 1px;';
-        css += 'font-size:0;';
-        css += '}';
-
-        /* NATIVE RATINGS */
-
-        css += '.full-start-new .plugin-meta-row .full-start__rates{';
-        css += 'display:inline-flex!important;';
-        css += 'align-items:center;';
-        css += 'justify-content:center;';
-        css += 'gap:9px;';
-        css += 'margin:0!important;';
-        css += 'padding:0!important;';
-        css += 'background:none!important;';
-        css += '}';
-
-        css += '.full-start-new .plugin-meta-row .rate--tmdb,';
-        css += '.full-start-new .plugin-meta-row .rate--imdb,';
-        css += '.full-start-new .plugin-meta-row .rate--kp{';
-        css += 'display:inline-flex!important;';
-        css += 'align-items:center;';
-        css += 'margin:0!important;';
-        css += 'padding:0!important;';
-        css += 'font-size:.9em!important;';
-        css += 'white-space:nowrap!important;';
-        css += '}';
-
-        /* BUTTON CONTAINER */
-
-        css += '.full-start-new .full-start-new__buttons{';
-        css += enter;
-        css += 'animation-delay:.31s;';
-        css += 'order:6;';
-        css += 'display:flex!important;';
-        css += 'justify-content:space-around!important;';
-        css += 'align-items:center!important;';
-        css += 'gap:7px;';
-        css += 'width:100%!important;';
-        css += 'padding:3px 0 0!important;';
-        css += 'box-sizing:border-box!important;';
-        css += 'margin:7px 0 0!important;';
-        css += 'background:transparent!important;';
-        css += 'border:none!important;';
-        css += 'box-shadow:none!important;';
-        css += '}';
-
-        /* BUTTONS */
-
-        css += '.full-start-new .full-start__button{';
-        css += 'position:relative;';
-        css += 'overflow:hidden;';
-        css += 'background:transparent!important;';
-        css += 'border:1px solid transparent!important;';
-        css += 'border-radius:12px!important;';
-        css += 'box-shadow:none!important;';
-        css += 'display:flex!important;';
-        css += 'flex-direction:column!important;';
-        css += 'align-items:center!important;';
-        css += 'justify-content:center!important;';
-        css += 'flex:1 1 0!important;';
-        css += 'min-width:0!important;';
-        css += 'min-height:54px;';
-        css += 'padding:8px 2px!important;';
-        css += 'transition:transform .22s ease,opacity .22s ease;';
-        css += 'opacity:.9;';
-        css += '}';
-
-        css += '.full-start-new .full-start__button:before{';
-        css += 'display:none!important;';
-        css += 'content:none!important;';
-        css += '}';
-
-        css += '.full-start-new .full-start__button:active{';
-        css += 'transform:scale(.94);';
-        css += 'background:rgba(255,255,255,.075)!important;';
-        css += 'opacity:1;';
-        css += '}';
-
-        css += '.full-start-new .full-start__button svg,';
-        css += '.full-start-new .full-start__button img{';
-        css += 'position:relative;';
-        css += 'z-index:1;';
-        css += 'width:22px!important;';
-        css += 'height:22px!important;';
-        css += 'margin:0 0 5px!important;';
-        css += 'fill:#fff!important;';
-        css += 'filter:drop-shadow(0 2px 5px rgba(0,0,0,.65));';
-        css += '}';
-
-        css += '.full-start-new .full-start__button span{';
-        css += 'position:relative;';
-        css += 'z-index:1;';
-        css += 'font-size:8px!important;';
-        css += 'line-height:1.2!important;';
-        css += 'text-transform:uppercase!important;';
-        css += 'opacity:.8!important;';
-        css += 'font-weight:650;';
-        css += 'letter-spacing:.065em;';
-        css += 'text-shadow:0 1px 5px rgba(0,0,0,.8);';
-        css += '}';
+        css += '.full-start-new .full-start__button span{position:relative;z-index:1;font-size:8px!important;line-height:1.2!important;text-transform:uppercase!important;opacity:.8!important;font-weight:650;letter-spacing:.065em;text-shadow:0 1px 5px rgba(0,0,0,.8);}';
 
         css += '}';
 
-        css += '@media (prefers-reduced-motion:reduce){';
-        css += '.mi-fixed-background__image,';
-        css += '.full-start-new *{';
-        css += 'animation-duration:.01ms!important;';
-        css += 'animation-iteration-count:1!important;';
-        css += 'transition-duration:.01ms!important;';
-        css += '}';
-        css += '}';
+        css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
 
         style.textContent = css;
     }
-
-    /* ----------------------------------
-       METADATA
-    ---------------------------------- */
 
     function formatTime(mins) {
         if (!mins) return '';
@@ -771,10 +434,10 @@
         return (h > 0 ? h + 'г ' : '') + m + 'хв';
     }
 
-    function renderMeta(container, e) {
+    function renderMeta(container, event) {
         container.find('.plugin-meta-row').remove();
 
-        var movie = e.data.movie || {};
+        var movie = event.data.movie || {};
         var $meta = $('<div class="plugin-meta-row"></div>');
 
         function addText(value) {
@@ -785,9 +448,7 @@
             ) return;
 
             if ($meta.children().length) {
-                $meta.append(
-                    '<span class="info-separator">•</span>'
-                );
+                $meta.append('<span class="info-separator">•</span>');
             }
 
             $('<div class="info-text-item"></div>')
@@ -795,8 +456,7 @@
                 .appendTo($meta);
         }
 
-        var date = movie.release_date ||
-            movie.first_air_date || '';
+        var date = movie.release_date || movie.first_air_date || '';
 
         addText(date ? date.substring(0, 4) : '');
 
@@ -806,10 +466,8 @@
             movie.production_countries &&
             movie.production_countries.length
         ) {
-            country =
-                movie.production_countries[0].name ||
-                movie.production_countries[0].iso_3166_1 ||
-                '';
+            country = movie.production_countries[0].name ||
+                movie.production_countries[0].iso_3166_1 || '';
         } else if (
             movie.origin_country &&
             movie.origin_country.length
@@ -830,12 +488,9 @@
 
         if (movie.genres && movie.genres.length) {
             addText(
-                movie.genres.slice(0, 2)
-                    .map(function (g) {
-                        return g.name || '';
-                    })
-                    .filter(Boolean)
-                    .join(', ')
+                movie.genres.slice(0, 2).map(function (genre) {
+                    return genre.name || '';
+                }).filter(Boolean).join(', ')
             );
         }
 
@@ -858,9 +513,7 @@
 
         if ($rates.length) {
             if ($meta.children().length) {
-                $meta.append(
-                    '<span class="info-separator">•</span>'
-                );
+                $meta.append('<span class="info-separator">•</span>');
             }
 
             $rates.appendTo($meta);
@@ -869,35 +522,24 @@
         container.append($meta);
     }
 
-    /* ----------------------------------
-       TMDB DETAILS
-    ---------------------------------- */
-
-    function applyMovieDetailsData(
-        data,
-        movie,
-        $render,
-        renderToken
-    ) {
+    function applyMovieDetailsData(data, movie, $render, token) {
         if (
-            renderToken !== activeRenderToken ||
+            token !== activeRenderToken ||
             !$render[0] ||
             !document.body.contains($render[0])
         ) return;
-
-        /* MOVIE LOGO */
 
         if (
             data.images &&
             data.images.logos &&
             data.images.logos.length
         ) {
-            var lang = Lampa.Storage.get('language') || 'uk';
+            var language = Lampa.Storage.get('language') || 'uk';
 
-            var logo = data.images.logos.filter(function (l) {
-                return l.iso_639_1 === lang;
-            })[0] || data.images.logos.filter(function (l) {
-                return l.iso_639_1 === 'en';
+            var logo = data.images.logos.filter(function (item) {
+                return item.iso_639_1 === language;
+            })[0] || data.images.logos.filter(function (item) {
+                return item.iso_639_1 === 'en';
             })[0] || data.images.logos[0];
 
             if (logo) {
@@ -910,19 +552,16 @@
                     logo.file_path.replace('.svg', '.png')
                 );
 
-                $render.find('.full-start-new__title')
-                    .html(
-                        $('<img>')
-                            .attr('src', logoUrl)
-                            .attr(
-                                'alt',
-                                movie.title || movie.name || ''
-                            )
-                    );
+                $render.find('.full-start-new__title').html(
+                    $('<img>')
+                        .attr('src', logoUrl)
+                        .attr(
+                            'alt',
+                            movie.title || movie.name || ''
+                        )
+                );
             }
         }
-
-        /* STUDIO LOGO */
 
         if (Lampa.Storage.get('mobile_interface_studios')) {
             $render.find('.studio-header-brand').remove();
@@ -930,8 +569,8 @@
             var studio = null;
 
             if (data.networks && data.networks.length) {
-                studio = data.networks.find(function (n) {
-                    return n.logo_path;
+                studio = data.networks.find(function (item) {
+                    return item.logo_path;
                 });
             }
 
@@ -940,11 +579,9 @@
                 data.production_companies &&
                 data.production_companies.length
             ) {
-                studio = data.production_companies.find(
-                    function (c) {
-                        return c.logo_path;
-                    }
-                );
+                studio = data.production_companies.find(function (item) {
+                    return item.logo_path;
+                });
             }
 
             if (studio && studio.logo_path) {
@@ -953,9 +590,9 @@
                 );
 
                 var $brand = $(
-                    '<div class="studio-header-brand">' +
-                    '<img src="' + studioUrl + '" alt="">' +
-                    '</div>'
+                    '<div class="studio-header-brand"><img src="' +
+                    studioUrl +
+                    '" alt=""></div>'
                 );
 
                 var $img = $brand.find('img');
@@ -964,46 +601,32 @@
                     $brand.remove();
                 });
 
-                isImageDark(studioUrl, function (isDark) {
+                isImageDark(studioUrl, function (dark) {
                     if (
-                        renderToken !== activeRenderToken ||
+                        token !== activeRenderToken ||
                         !$render[0] ||
                         !document.body.contains($render[0])
                     ) return;
 
-                    if (isDark) {
+                    if (dark) {
                         $img.addClass('is-dark-logo');
                     }
                 });
 
-                $render.find('.full-start-new__title')
-                    .before($brand);
+                $render.find('.full-start-new__title').before($brand);
             }
         }
 
-        /* FIXED BACKGROUND */
-
-        if (
-            data.images &&
-            data.images.backdrops &&
-            data.images.backdrops.length
-        ) {
-            var backdrops = data.images.backdrops.filter(
-                function (item) {
-                    return item.aspect_ratio > 1.5 &&
-                        (
-                            !item.iso_639_1 ||
-                            item.iso_639_1 === 'xx'
-                        );
-                }
-            );
+        if (data.images && data.images.backdrops) {
+            var backdrops = data.images.backdrops.filter(function (item) {
+                return item.aspect_ratio > 1.5 &&
+                    (!item.iso_639_1 || item.iso_639_1 === 'xx');
+            });
 
             if (!backdrops.length) {
-                backdrops = data.images.backdrops.filter(
-                    function (item) {
-                        return item.aspect_ratio > 1.5;
-                    }
-                );
+                backdrops = data.images.backdrops.filter(function (item) {
+                    return item.aspect_ratio > 1.5;
+                });
             }
 
             if (backdrops.length) {
@@ -1012,7 +635,7 @@
                         (a.vote_average || 0);
                 });
 
-                var firstUrl = Lampa.TMDB.image(
+                var first = Lampa.TMDB.image(
                     '/t/p/' +
                     Lampa.Storage.get(
                         'mobile_interface_slideshow_quality',
@@ -1021,53 +644,44 @@
                     backdrops[0].file_path
                 );
 
-                setFixedBackground(firstUrl, renderToken);
-
-                startPosterSlideshow(
-                    backdrops.slice(0, 15),
-                    renderToken
-                );
+                setFixedBackground(first, token);
+                startPosterSlideshow(backdrops.slice(0, 15), token);
             }
         }
 
         hideDuplicateHeaderMetadata($render);
     }
 
-    /* ----------------------------------
-       LOAD TMDB
-    ---------------------------------- */
+    function loadMovieDetails(movie, $render, token) {
+        var id = movie.id;
+        var type = (movie.name || movie.first_air_date)
+            ? 'tv'
+            : 'movie';
 
-    function loadMovieDetails(movie, $render, renderToken) {
-        var movieId = movie.id;
+        var key = type + ':' + id;
 
-        var type = (
-            movie.name ||
-            movie.first_air_date
-        ) ? 'tv' : 'movie';
+        currentActiveId = key;
 
-        var cacheKey = type + ':' + movieId;
-
-        currentActiveId = cacheKey;
-
-        if (detailsCache[cacheKey]) {
+        if (detailsCache[key]) {
             applyMovieDetailsData(
-                detailsCache[cacheKey],
+                detailsCache[key],
                 movie,
                 $render,
-                renderToken
+                token
             );
+
             return;
         }
 
-        var url =
-            'https://api.themoviedb.org/3/' +
-            type + '/' + movieId +
-            '?api_key=' + Lampa.TMDB.key() +
-            '&append_to_response=images' +
-            '&include_image_language=uk,en,null';
-
         $.ajax({
-            url: url,
+            url: 'https://api.themoviedb.org/3/' +
+                type +
+                '/' +
+                id +
+                '?api_key=' +
+                Lampa.TMDB.key() +
+                '&append_to_response=images&include_image_language=uk,en,null',
+
             type: 'GET',
             dataType: 'json',
             timeout: 12000,
@@ -1075,11 +689,11 @@
             success: function (data) {
                 if (
                     !data ||
-                    renderToken !== activeRenderToken ||
-                    currentActiveId !== cacheKey
+                    token !== activeRenderToken ||
+                    currentActiveId !== key
                 ) return;
 
-                detailsCache[cacheKey] = data;
+                detailsCache[key] = data;
 
                 var keys = Object.keys(detailsCache);
 
@@ -1091,7 +705,7 @@
                     data,
                     movie,
                     $render,
-                    renderToken
+                    token
                 );
             },
 
@@ -1099,16 +713,13 @@
         });
     }
 
-    /* ----------------------------------
-       LAMPA EVENTS
-    ---------------------------------- */
-
     function init() {
-        Lampa.Listener.follow('full', function (e) {
+        startDomObserver();
 
+        Lampa.Listener.follow('full', function (event) {
             if (
-                e.type === 'destroy' ||
-                e.type === 'onBeforeDestroy'
+                event.type === 'destroy' ||
+                event.type === 'onBeforeDestroy'
             ) {
                 activeRenderToken++;
                 currentActiveId = null;
@@ -1118,28 +729,31 @@
 
             if (
                 window.innerWidth > 480 ||
-                (
-                    e.type !== 'complite' &&
-                    e.type !== 'complete'
-                )
+                (event.type !== 'complite' &&
+                 event.type !== 'complete')
             ) return;
 
             if (
-                !e.data ||
-                !e.data.movie ||
-                !e.object ||
-                !e.object.activity
+                !event.data ||
+                !event.data.movie ||
+                !event.object ||
+                !event.object.activity
             ) return;
 
             stopSlideshow();
 
-            var renderToken = ++activeRenderToken;
-            var movie = e.data.movie;
-            var $render = e.object.activity.render();
+            var token = ++activeRenderToken;
+            var movie = event.data.movie;
+            var $render = event.object.activity.render();
 
             if (!$render || !$render.length) return;
 
-            createFixedBackground();
+            var card = $render.find('.full-start-new').first()[0] ||
+                ($render.hasClass('full-start-new')
+                    ? $render[0]
+                    : $render[0]);
+
+            createFixedBackground(card);
 
             if (window.lampa_settings) {
                 window.lampa_settings.blur_poster = false;
@@ -1147,22 +761,14 @@
 
             renderMeta(
                 $render.find('.full-start-new__right'),
-                e
+                event
             );
 
             hideDuplicateHeaderMetadata($render);
 
-            loadMovieDetails(
-                movie,
-                $render,
-                renderToken
-            );
+            loadMovieDetails(movie, $render, token);
         });
     }
-
-    /* ----------------------------------
-       SETTINGS
-    ---------------------------------- */
 
     function setupSettings() {
         Lampa.SettingsApi.addComponent({
@@ -1171,174 +777,130 @@
             icon: '<svg height="36" viewBox="0 0 24 24" width="36" xmlns="http://www.w3.org/2000/svg"><path d="M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z" fill="white"/></svg>'
         });
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_animation',
-                type: 'trigger',
-                default: true
-            },
-            field: {
-                name: 'Зум-ефект фону (Ken Burns)'
-            },
-            onChange: applyStyles
-        });
+        function add(name, type, values, label, callback) {
+            var param = {
+                name: name,
+                type: type,
+                default: settings.filter(function (x) {
+                    return x.id === name;
+                })[0].value
+            };
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_ui_anim',
-                type: 'trigger',
-                default: true
-            },
-            field: {
-                name: 'Плавна анімація появи елементів'
-            },
-            onChange: applyStyles
-        });
+            if (values) {
+                param.values = values;
+            }
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_ui_anim_effect',
-                type: 'select',
-                values: {
-                    fluid: 'Apple Fluid',
-                    cyber: 'Cyber Neon',
-                    cinematic: 'Cinematic Depth',
-                    elastic: 'Elastic Spring',
-                    minimal: 'Minimal Fade'
+            Lampa.SettingsApi.addParam({
+                component: 'mobile_interface',
+                param: param,
+                field: {
+                    name: label
                 },
-                default: 'cinematic'
-            },
-            field: {
-                name: 'Стиль анімації появи'
-            },
-            onChange: applyStyles
-        });
+                onChange: callback || applyStyles
+            });
+        }
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_slideshow',
-                type: 'trigger',
-                default: true
+        add(
+            'mobile_interface_animation',
+            'trigger',
+            null,
+            'Зум-ефект фону (Ken Burns)'
+        );
+
+        add(
+            'mobile_interface_ui_anim',
+            'trigger',
+            null,
+            'Плавна анімація появи елементів'
+        );
+
+        add(
+            'mobile_interface_ui_anim_effect',
+            'select',
+            {
+                fluid: 'Apple Fluid',
+                cyber: 'Cyber Neon',
+                cinematic: 'Cinematic Depth',
+                elastic: 'Elastic Spring',
+                minimal: 'Minimal Fade'
             },
-            field: {
-                name: 'Автозміна фонових кадрів'
-            },
-            onChange: function () {
+            'Стиль анімації появи'
+        );
+
+        add(
+            'mobile_interface_slideshow',
+            'trigger',
+            null,
+            'Автозміна фонових кадрів',
+            function () {
                 stopSlideshow();
             }
-        });
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_slideshow_time',
-                type: 'select',
-                values: {
-                    '10000': '10 сек',
-                    '15000': '15 сек',
-                    '20000': '20 сек'
-                },
-                default: '10000'
+        add(
+            'mobile_interface_slideshow_time',
+            'select',
+            {
+                '10000': '10 сек',
+                '15000': '15 сек',
+                '20000': '20 сек'
             },
-            field: {
-                name: 'Інтервал зміни фону'
-            },
-            onChange: function () {
+            'Інтервал зміни фону',
+            function () {
                 stopSlideshow();
             }
-        });
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_logo_size_v2',
-                type: 'select',
-                values: {
-                    '125': 'Малий',
-                    '150': 'Середній',
-                    '180': 'Стандартний',
-                    '210': 'Великий'
-                },
-                default: '125'
+        add(
+            'mobile_interface_logo_size_v2',
+            'select',
+            {
+                '125': 'Малий',
+                '150': 'Середній',
+                '180': 'Стандартний',
+                '210': 'Великий'
             },
-            field: {
-                name: 'Висота логотипу тайтлу'
-            },
-            onChange: applyStyles
-        });
+            'Висота логотипу тайтлу'
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_show_tagline',
-                type: 'trigger',
-                default: true
-            },
-            field: {
-                name: 'Відображати слоган'
-            },
-            onChange: applyStyles
-        });
+        add(
+            'mobile_interface_show_tagline',
+            'trigger',
+            null,
+            'Відображати слоган'
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_blocks_gap',
-                type: 'select',
-                values: {
-                    '8px': 'Компактний',
-                    '12px': 'Стандартний',
-                    '18px': 'Просторий',
-                    '24px': 'Панорамний'
-                },
-                default: '8px'
+        add(
+            'mobile_interface_blocks_gap',
+            'select',
+            {
+                '8px': 'Компактний',
+                '12px': 'Стандартний',
+                '18px': 'Просторий',
+                '24px': 'Панорамний'
             },
-            field: {
-                name: 'Відступи між блоками'
-            },
-            onChange: applyStyles
-        });
+            'Відступи між блоками'
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_ratings_size',
-                type: 'select',
-                values: {
-                    '0.4em': 'Дрібний',
-                    '0.45em': 'Звичайний',
-                    '0.5em': 'Великий',
-                    '0.55em': 'Дуже великий'
-                },
-                default: '0.45em'
+        add(
+            'mobile_interface_ratings_size',
+            'select',
+            {
+                '0.4em': 'Дрібний',
+                '0.45em': 'Звичайний',
+                '0.5em': 'Великий',
+                '0.55em': 'Дуже великий'
             },
-            field: {
-                name: 'Розмір шрифту інфо-блоків'
-            },
-            onChange: applyStyles
-        });
+            'Розмір шрифту інфо-блоків'
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_studios',
-                type: 'trigger',
-                default: true
-            },
-            field: {
-                name: 'Показувати логотип студії'
-            },
-            onChange: applyStyles
-        });
+        add(
+            'mobile_interface_studios',
+            'trigger',
+            null,
+            'Показувати логотип студії'
+        );
     }
-
-    /* ----------------------------------
-       START
-    ---------------------------------- */
 
     function startPlugin() {
         if (started) return;
@@ -1350,18 +912,17 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.2.0 Fixed Cinematic Background initialized'
+            '[MOB_INTERFACE] 3.2.1 Fixed Background initialized'
         );
     }
 
     if (window.appready) {
         startPlugin();
     } else {
-        Lampa.Listener.follow('app', function (e) {
-            if (e.type === 'ready') {
+        Lampa.Listener.follow('app', function (event) {
+            if (event.type === 'ready') {
                 startPlugin();
             }
         });
     }
-
 })();
