@@ -363,10 +363,16 @@
 
     /*
      * SCROLL CONTAINER DETECTION
+     * MOB_INTERFACE 3.3.2 FIX
      */
 
     function isScrollableElement(element) {
-        if (!element || element === document.body) {
+        if (
+            !element ||
+            element === document ||
+            element === window ||
+            element === document.body
+        ) {
             return false;
         }
 
@@ -385,35 +391,34 @@
 
         var overflow = style.overflowY || '';
 
-        return (
+        var hasOverflow =
             overflow === 'auto' ||
             overflow === 'scroll' ||
-            overflow === 'overlay' ||
+            overflow === 'overlay';
+
+        var hasLampaClass =
+            element.classList &&
             (
-                element.classList &&
-                (
-                    element.classList.contains('scroll__body') ||
-                    element.classList.contains('scroll__content') ||
-                    element.classList.contains('scroll')
-                )
-            )
-        );
+                element.classList.contains('scroll__body') ||
+                element.classList.contains('scroll__content') ||
+                element.classList.contains('scroll')
+            );
+
+        return hasOverflow || hasLampaClass;
     }
 
     /*
-     * Пошук реального контейнера прокручування Lampa.
+     * Перевірка елемента та всіх його батьків.
      */
 
-    function findScrollContainer() {
-        if (!activeCardElement) return null;
-
-        var element = activeCardElement;
+    function findScrollableParent(element) {
         var depth = 0;
 
         while (
             element &&
             element !== document.body &&
-            depth < 20
+            element !== document.documentElement &&
+            depth < 30
         ) {
             if (isScrollableElement(element)) {
                 return element;
@@ -422,6 +427,92 @@
             element = element.parentElement;
             depth++;
         }
+
+        return null;
+    }
+
+    /*
+     * Пошук контейнера навколо активної картки.
+     */
+
+    function findScrollContainer() {
+        if (!activeCardElement) return null;
+
+        var container = findScrollableParent(
+            activeCardElement
+        );
+
+        if (container) return container;
+
+        /*
+         * Lampa може використовувати окремий
+         * scroll__body поза деревом картки.
+         */
+
+        var selectors = [
+            '.scroll__body',
+            '.scroll__content',
+            '.scroll'
+        ];
+
+        for (var i = 0; i < selectors.length; i++) {
+            var elements = document.querySelectorAll(
+                selectors[i]
+            );
+
+            for (var j = 0; j < elements.length; j++) {
+                var candidate = elements[j];
+
+                if (
+                    isScrollableElement(candidate) &&
+                    (
+                        candidate.contains(activeCardElement) ||
+                        activeCardElement.contains(candidate)
+                    )
+                ) {
+                    return candidate;
+                }
+            }
+        }
+
+        /*
+         * Пошук найближчого відповідного контейнера.
+         */
+
+        var allScrollables = document.querySelectorAll(
+            '.scroll__body, .scroll__content, .scroll'
+        );
+
+        var bestCandidate = null;
+        var bestDistance = Infinity;
+
+        for (var k = 0; k < allScrollables.length; k++) {
+            var item = allScrollables[k];
+
+            if (!isScrollableElement(item)) continue;
+
+            if (
+                !item.contains(activeCardElement) &&
+                !activeCardElement.contains(item)
+            ) {
+                continue;
+            }
+
+            var distance = 0;
+            var parent = activeCardElement;
+
+            while (parent && parent !== item) {
+                parent = parent.parentElement;
+                distance++;
+            }
+
+            if (parent === item && distance < bestDistance) {
+                bestDistance = distance;
+                bestCandidate = item;
+            }
+        }
+
+        if (bestCandidate) return bestCandidate;
 
         var scrollingElement =
             document.scrollingElement ||
@@ -439,35 +530,76 @@
     }
 
     /*
-     * Отримання прогресу прокручування.
-     * Пріоритет має елемент, який викликав scroll-подію.
+     * Визначення контейнера безпосередньо
+     * з події прокручування.
+     */
+
+    function getEventScrollContainer(eventTarget) {
+        if (
+            !eventTarget ||
+            eventTarget === document ||
+            eventTarget === window
+        ) {
+            return null;
+        }
+
+        var container = findScrollableParent(eventTarget);
+
+        if (container) return container;
+
+        if (isScrollableElement(eventTarget)) {
+            return eventTarget;
+        }
+
+        return null;
+    }
+
+    /*
+     * Отримання актуального прогресу прокручування.
      */
 
     function getScrollProgress(eventTarget) {
-        var container = null;
+        var container = getEventScrollContainer(eventTarget);
 
-        if (
-            eventTarget &&
-            eventTarget !== document &&
-            eventTarget !== window &&
-            eventTarget.scrollHeight >
-            eventTarget.clientHeight + 5
-        ) {
-            container = eventTarget;
+        /*
+         * Подія прокручування має найвищий пріоритет.
+         */
+
+        if (container) {
+            scrollContainer = container;
         }
+
+        /*
+         * Якщо подія не визначила контейнер,
+         * використовуємо збережений.
+         */
 
         if (
             !container &&
             scrollContainer &&
             document.body.contains(scrollContainer) &&
-            scrollContainer.scrollHeight >
-            scrollContainer.clientHeight + 5
+            isScrollableElement(scrollContainer)
         ) {
             container = scrollContainer;
         }
 
+        /*
+         * Повторний пошук у DOM.
+         */
+
         if (!container) {
             container = findScrollContainer();
+            scrollContainer = container;
+        }
+
+        /*
+         * Останній резерв — загальна сторінка.
+         */
+
+        if (!container) {
+            container =
+                document.scrollingElement ||
+                document.documentElement;
         }
 
         if (!container) return 0;
@@ -501,12 +633,12 @@
         var rawProgress = getScrollProgress(eventTarget);
 
         /*
-         * Початок ефекту: 2,5%.
-         * Максимум: приблизно 65% прокручування.
+         * Початок ефекту — майже одразу після прокручування.
+         * Максимальна інтенсивність — приблизно на 56%.
          */
 
         var progress = clamp(
-            (rawProgress - 0.025) / 0.625,
+            (rawProgress - 0.015) / 0.55,
             0,
             1
         );
@@ -526,7 +658,7 @@
             options.mode === 'blur'
         ) {
             blur = amount * (
-                options.mode === 'cinematic' ? 9 : 12
+                options.mode === 'cinematic' ? 10 : 13
             );
         }
 
@@ -535,7 +667,7 @@
             options.mode === 'dark'
         ) {
             dark = amount * (
-                options.mode === 'cinematic' ? 0.62 : 0.78
+                options.mode === 'cinematic' ? 0.68 : 0.82
             );
         }
 
@@ -543,15 +675,15 @@
             options.mode === 'cinematic' ||
             options.mode === 'zoom'
         ) {
-            scale = 1 - amount * 0.045;
+            scale = 1 - amount * 0.055;
         }
 
         if (options.mode === 'fade') {
-            opacity = 1 - amount * 0.88;
+            opacity = 1 - amount * 0.9;
         }
 
         if (options.mode === 'cinematic') {
-            opacity = 1 - amount * 0.12;
+            opacity = 1 - amount * 0.14;
         }
 
         backgroundElement.style.setProperty(
@@ -582,8 +714,6 @@
     function scheduleScrollEffect(eventTarget) {
         if (scrollFrame) return;
 
-        var target = eventTarget || null;
-
         scrollFrame = requestAnimationFrame(function () {
             scrollFrame = null;
 
@@ -591,9 +721,11 @@
                 !backgroundElement ||
                 !activeCardElement ||
                 !document.body.contains(activeCardElement)
-            ) return;
+            ) {
+                return;
+            }
 
-            applyScrollEffect(target);
+            applyScrollEffect(eventTarget);
         });
     }
 
@@ -616,29 +748,26 @@
         scrollContainer = findScrollContainer();
 
         scrollHandler = function (event) {
-            var target = event && event.target;
+            var target = event ? event.target : null;
 
-            if (
-                !scrollContainer ||
-                !document.body.contains(scrollContainer)
-            ) {
-                scrollContainer = findScrollContainer();
+            var detected = getEventScrollContainer(target);
+
+            if (detected) {
+                scrollContainer = detected;
             }
 
             scheduleScrollEffect(target);
         };
 
         /*
-         * Capture ловить прокручування внутрішніх елементів Lampa.
+         * Capture ловить прокручування внутрішніх
+         * scroll-контейнерів Lampa.
          */
 
         document.addEventListener(
             'scroll',
             scrollHandler,
-            {
-                passive: true,
-                capture: true
-            }
+            true
         );
 
         window.addEventListener(
@@ -653,22 +782,35 @@
 
         scheduleScrollEffect();
 
-        // Повторний пошук після побудови DOM.
-        setTimeout(function () {
-            scrollContainer = findScrollContainer();
-            scheduleScrollEffect();
-        }, 250);
+        /*
+         * Повторне визначення контейнера після
+         * завершення побудови інтерфейсу.
+         */
 
-        setTimeout(function () {
-            scrollContainer = findScrollContainer();
-            scheduleScrollEffect();
-        }, 700);
+        [150, 350, 700, 1200, 2000].forEach(function (delay) {
+            setTimeout(function () {
+                if (
+                    !backgroundElement ||
+                    !activeCardElement ||
+                    !document.body.contains(activeCardElement)
+                ) {
+                    return;
+                }
 
-        setTimeout(function () {
-            scrollContainer = findScrollContainer();
-            scheduleScrollEffect();
-        }, 1200);
+                var detected = findScrollContainer();
+
+                if (detected) {
+                    scrollContainer = detected;
+                }
+
+                scheduleScrollEffect();
+            }, delay);
+        });
     }
+
+    /*
+     * REFRESH SCROLL EFFECT
+     */
 
     function refreshScrollEffect() {
         if (!backgroundElement) return;
@@ -1617,7 +1759,12 @@
 
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;--mi-scroll-blur:0px;--mi-scroll-dark:0;--mi-scroll-scale:1;--mi-scroll-opacity:1;}';
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:-12px!important;width:calc(100% + 24px)!important;height:calc(100% + 24px)!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1),filter .18s linear,scale .18s linear!important;filter:blur(var(--mi-scroll-blur,0px)) saturate(1.07) contrast(1.05)!important;scale:var(--mi-scroll-scale,1);will-change:opacity,transform,filter,scale;}';
+        /*
+         * UPDATED BACKGROUND IMAGE
+         * Scroll blur + scale + opacity
+         */
+
+        css += '.mi-fixed-background__image{position:absolute!important;inset:-12px!important;width:calc(100% + 24px)!important;height:calc(100% + 24px)!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1),filter .18s linear,scale .18s linear!important;filter:blur(var(--mi-scroll-blur,0px)) saturate(1.07) contrast(1.05)!important;scale:var(--mi-scroll-scale,1);will-change:opacity,filter,scale;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
