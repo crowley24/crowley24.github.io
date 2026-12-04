@@ -2,13 +2,14 @@
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.2.1
-     * Fixed Cinematic Background + automatic cleanup
+     * MOB_INTERFACE 3.2.2
+     * Fixed Cinematic Background
+     * Activity-aware cleanup
      * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V321_READY) return;
-    window.MOB_INTERFACE_V321_READY = true;
+    if (window.MOB_INTERFACE_V322_READY) return;
+    window.MOB_INTERFACE_V322_READY = true;
 
     var started = false;
     var activeRenderToken = 0;
@@ -21,6 +22,7 @@
     var activeCardElement = null;
     var domObserver = null;
     var cleanupFrame = null;
+    var activityCheckTimer = null;
 
     var settings = [
         { id: 'mobile_interface_animation', value: true },
@@ -88,11 +90,6 @@
         document.body.appendChild(backgroundElement);
     }
 
-    /*
-     * Cleanup guard:
-     * The fixed background is removed as soon as the card's DOM node
-     * is detached by Lampa.
-     */
     function checkCardPresence() {
         if (!activeCardElement) return;
 
@@ -100,10 +97,50 @@
             !document.body.contains(activeCardElement) ||
             !activeCardElement.getClientRects().length
         ) {
-            removeFixedBackground();
             activeRenderToken++;
             currentActiveId = null;
+            removeFixedBackground();
         }
+    }
+
+    function checkActiveActivity() {
+        if (!activeCardElement || !backgroundElement) return;
+
+        try {
+            var active = null;
+
+            if (
+                Lampa.Activity &&
+                typeof Lampa.Activity.active === 'function'
+            ) {
+                active = Lampa.Activity.active();
+            }
+
+            if (!active) return;
+
+            var component = active.component || '';
+
+            if (
+                component &&
+                component !== 'full' &&
+                component !== 'full_start'
+            ) {
+                activeRenderToken++;
+                currentActiveId = null;
+                removeFixedBackground();
+            }
+        } catch (e) {}
+    }
+
+    function startActivityCheck() {
+        if (activityCheckTimer) {
+            clearInterval(activityCheckTimer);
+        }
+
+        activityCheckTimer = setInterval(function () {
+            checkActiveActivity();
+            checkCardPresence();
+        }, 150);
     }
 
     function startDomObserver() {
@@ -176,9 +213,13 @@
                 !activeCardElement ||
                 !document.body.contains(activeCardElement)
             ) {
-                removeFixedBackground();
+                stopSlideshow();
                 return;
             }
+
+            checkActiveActivity();
+
+            if (!backgroundElement) return;
 
             index = (index + 1) % items.length;
 
@@ -715,6 +756,15 @@
 
     function init() {
         startDomObserver();
+        startActivityCheck();
+
+        Lampa.Listener.follow('activity', function () {
+            checkActiveActivity();
+
+            setTimeout(function () {
+                checkActiveActivity();
+            }, 100);
+        });
 
         Lampa.Listener.follow('full', function (event) {
             if (
@@ -778,12 +828,16 @@
         });
 
         function add(name, type, values, label, callback) {
+            var item = settings.filter(function (x) {
+                return x.id === name;
+            })[0];
+
+            if (!item) return;
+
             var param = {
                 name: name,
                 type: type,
-                default: settings.filter(function (x) {
-                    return x.id === name;
-                })[0].value
+                default: item.value
             };
 
             if (values) {
@@ -912,7 +966,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.2.1 Fixed Background initialized'
+            '[MOB_INTERFACE] 3.2.2 Activity-aware cleanup initialized'
         );
     }
 
