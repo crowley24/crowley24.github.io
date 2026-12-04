@@ -3,10 +3,10 @@
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.3.1
+     * MOB_INTERFACE 3.3.2
      * PREMIUM EXPERIENCE
      * Fixed Cinematic Background
-     * Cinematic Scroll Effect
+     * Fixed Cinematic Scroll Detection
      * Dynamic Logo Position
      * Adaptive Background
      * Multiple Card Themes
@@ -14,8 +14,8 @@
      * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V331_READY) return;
-    window.MOB_INTERFACE_V331_READY = true;
+    if (window.MOB_INTERFACE_V332_READY) return;
+    window.MOB_INTERFACE_V332_READY = true;
 
     var started = false;
 
@@ -45,6 +45,7 @@
     var scrollFrame = null;
     var scrollListenerActive = false;
     var scrollHandler = null;
+    var scrollContainer = null;
 
     var settings = [
         { id: 'mobile_interface_animation', value: true },
@@ -63,7 +64,6 @@
         { id: 'mobile_interface_ratings_size', value: '0.45em' },
         { id: 'mobile_interface_studios', value: true },
 
-        // Нові налаштування прокручування
         { id: 'mobile_interface_scroll_effect', value: 'cinematic' },
         { id: 'mobile_interface_scroll_strength', value: '70' }
     ];
@@ -177,7 +177,7 @@
      */
 
     function stopScrollEffect() {
-        if (scrollListenerActive) {
+        if (scrollListenerActive && scrollHandler) {
             document.removeEventListener(
                 'scroll',
                 scrollHandler,
@@ -198,6 +198,7 @@
         }
 
         scrollHandler = null;
+        scrollContainer = null;
     }
 
     function resetScrollEffect() {
@@ -320,7 +321,7 @@
     }
 
     /*
-     * CINEMATIC SCROLL
+     * CINEMATIC SCROLL SETTINGS
      */
 
     function getScrollSettings() {
@@ -361,48 +362,61 @@
     }
 
     /*
+     * SCROLL CONTAINER DETECTION
+     */
+
+    function isScrollableElement(element) {
+        if (!element || element === document.body) {
+            return false;
+        }
+
+        var maxScroll =
+            element.scrollHeight - element.clientHeight;
+
+        if (maxScroll <= 5) return false;
+
+        var style;
+
+        try {
+            style = window.getComputedStyle(element);
+        } catch (e) {
+            return false;
+        }
+
+        var overflow = style.overflowY || '';
+
+        return (
+            overflow === 'auto' ||
+            overflow === 'scroll' ||
+            overflow === 'overlay' ||
+            (
+                element.classList &&
+                (
+                    element.classList.contains('scroll__body') ||
+                    element.classList.contains('scroll__content') ||
+                    element.classList.contains('scroll')
+                )
+            )
+        );
+    }
+
+    /*
      * Пошук реального контейнера прокручування Lampa.
      */
 
     function findScrollContainer() {
         if (!activeCardElement) return null;
 
-        var element = activeCardElement.parentElement;
+        var element = activeCardElement;
         var depth = 0;
 
-        while (element && element !== document.body && depth < 15) {
-            var style;
-
-            try {
-                style = window.getComputedStyle(element);
-            } catch (e) {
-                style = null;
-            }
-
-            if (style) {
-                var overflow = style.overflowY || '';
-                var hasScroll = element.scrollHeight >
-                    element.clientHeight + 25;
-
-                var isScrollStyle =
-                    overflow === 'auto' ||
-                    overflow === 'scroll' ||
-                    overflow === 'overlay';
-
-                var isLampaScroll =
-                    element.classList &&
-                    (
-                        element.classList.contains('scroll__body') ||
-                        element.classList.contains('scroll__content') ||
-                        element.classList.contains('scroll')
-                    );
-
-                if (
-                    hasScroll &&
-                    (isScrollStyle || isLampaScroll)
-                ) {
-                    return element;
-                }
+        while (
+            element &&
+            element !== document.body &&
+            depth < 20
+        ) {
+            if (isScrollableElement(element)) {
+                return element;
             }
 
             element = element.parentElement;
@@ -416,7 +430,7 @@
         if (
             scrollingElement &&
             scrollingElement.scrollHeight >
-            scrollingElement.clientHeight + 25
+            scrollingElement.clientHeight + 5
         ) {
             return scrollingElement;
         }
@@ -424,15 +438,44 @@
         return null;
     }
 
-    function getScrollProgress() {
-        var container = findScrollContainer();
+    /*
+     * Отримання прогресу прокручування.
+     * Пріоритет має елемент, який викликав scroll-подію.
+     */
+
+    function getScrollProgress(eventTarget) {
+        var container = null;
+
+        if (
+            eventTarget &&
+            eventTarget !== document &&
+            eventTarget !== window &&
+            eventTarget.scrollHeight >
+            eventTarget.clientHeight + 5
+        ) {
+            container = eventTarget;
+        }
+
+        if (
+            !container &&
+            scrollContainer &&
+            document.body.contains(scrollContainer) &&
+            scrollContainer.scrollHeight >
+            scrollContainer.clientHeight + 5
+        ) {
+            container = scrollContainer;
+        }
+
+        if (!container) {
+            container = findScrollContainer();
+        }
 
         if (!container) return 0;
 
-        var maxScroll = container.scrollHeight -
-            container.clientHeight;
+        var maxScroll =
+            container.scrollHeight - container.clientHeight;
 
-        if (maxScroll <= 0) return 0;
+        if (maxScroll <= 5) return 0;
 
         return clamp(
             container.scrollTop / maxScroll,
@@ -442,13 +485,10 @@
     }
 
     /*
-     * Обчислення сили ефекту.
-     * Ефект починається майже відразу,
-     * а максимального значення досягає
-     * приблизно на 65% прокручування.
+     * APPLY CINEMATIC SCROLL EFFECT
      */
 
-    function applyScrollEffect() {
+    function applyScrollEffect(eventTarget) {
         if (!backgroundElement || !activeCardElement) return;
 
         var options = getScrollSettings();
@@ -458,7 +498,12 @@
             return;
         }
 
-        var rawProgress = getScrollProgress();
+        var rawProgress = getScrollProgress(eventTarget);
+
+        /*
+         * Початок ефекту: 2,5%.
+         * Максимум: приблизно 65% прокручування.
+         */
 
         var progress = clamp(
             (rawProgress - 0.025) / 0.625,
@@ -466,8 +511,10 @@
             1
         );
 
-        var strength = options.strength;
-        var amount = progress * strength;
+        // Плавна крива ефекту.
+        progress = progress * progress * (3 - 2 * progress);
+
+        var amount = progress * options.strength;
 
         var blur = 0;
         var dark = 0;
@@ -496,7 +543,6 @@
             options.mode === 'cinematic' ||
             options.mode === 'zoom'
         ) {
-            // Невелике зменшення фону.
             scale = 1 - amount * 0.045;
         }
 
@@ -529,8 +575,14 @@
         );
     }
 
-    function scheduleScrollEffect() {
+    /*
+     * SCROLL FRAME SCHEDULER
+     */
+
+    function scheduleScrollEffect(eventTarget) {
         if (scrollFrame) return;
+
+        var target = eventTarget || null;
 
         scrollFrame = requestAnimationFrame(function () {
             scrollFrame = null;
@@ -541,9 +593,13 @@
                 !document.body.contains(activeCardElement)
             ) return;
 
-            applyScrollEffect();
+            applyScrollEffect(target);
         });
     }
+
+    /*
+     * START SCROLL LISTENERS
+     */
 
     function startScrollEffect() {
         stopScrollEffect();
@@ -557,13 +613,23 @@
             return;
         }
 
-        scrollHandler = function () {
-            scheduleScrollEffect();
+        scrollContainer = findScrollContainer();
+
+        scrollHandler = function (event) {
+            var target = event && event.target;
+
+            if (
+                !scrollContainer ||
+                !document.body.contains(scrollContainer)
+            ) {
+                scrollContainer = findScrollContainer();
+            }
+
+            scheduleScrollEffect(target);
         };
 
         /*
-         * Capture дозволяє відловлювати scroll
-         * навіть у внутрішніх контейнерах Lampa.
+         * Capture ловить прокручування внутрішніх елементів Lampa.
          */
 
         document.addEventListener(
@@ -583,14 +649,25 @@
 
         scrollListenerActive = true;
 
-        // Початковий стан фону.
         resetScrollEffect();
 
-        // Повторна перевірка після побудови DOM.
         scheduleScrollEffect();
 
-        setTimeout(scheduleScrollEffect, 250);
-        setTimeout(scheduleScrollEffect, 700);
+        // Повторний пошук після побудови DOM.
+        setTimeout(function () {
+            scrollContainer = findScrollContainer();
+            scheduleScrollEffect();
+        }, 250);
+
+        setTimeout(function () {
+            scrollContainer = findScrollContainer();
+            scheduleScrollEffect();
+        }, 700);
+
+        setTimeout(function () {
+            scrollContainer = findScrollContainer();
+            scheduleScrollEffect();
+        }, 1200);
     }
 
     function refreshScrollEffect() {
@@ -607,6 +684,7 @@
         if (!scrollListenerActive) {
             startScrollEffect();
         } else {
+            scrollContainer = findScrollContainer();
             scheduleScrollEffect();
         }
     }
@@ -1468,10 +1546,6 @@
             document.head.appendChild(style);
         }
 
-        var posterAnim = Lampa.Storage.get(
-            'mobile_interface_animation'
-        );
-
         var uiAnim = Lampa.Storage.get(
             'mobile_interface_ui_anim'
         );
@@ -1543,7 +1617,7 @@
 
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;--mi-scroll-blur:0px;--mi-scroll-dark:0;--mi-scroll-scale:1;--mi-scroll-opacity:1;}';
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1),filter .18s linear,scale .18s linear!important;filter:blur(var(--mi-scroll-blur,0px)) saturate(1.07) contrast(1.05)!important;scale:var(--mi-scroll-scale,1);will-change:opacity,transform,filter,scale;}';
+        css += '.mi-fixed-background__image{position:absolute!important;inset:-12px!important;width:calc(100% + 24px)!important;height:calc(100% + 24px)!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1),filter .18s linear,scale .18s linear!important;filter:blur(var(--mi-scroll-blur,0px)) saturate(1.07) contrast(1.05)!important;scale:var(--mi-scroll-scale,1);will-change:opacity,transform,filter,scale;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
@@ -2003,7 +2077,7 @@
         );
 
         /*
-         * НОВІ НАЛАШТУВАННЯ CINEMATIC SCROLL
+         * CINEMATIC SCROLL SETTINGS
          */
 
         add(
@@ -2051,7 +2125,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.3.1 Premium Experience initialized'
+            '[MOB_INTERFACE] 3.3.2 Premium Experience initialized'
         );
     }
 
