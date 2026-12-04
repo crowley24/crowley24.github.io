@@ -1,32 +1,20 @@
-
 (function () {
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.4.0
-     * CINEMATIC PREMIUM EXPERIENCE
-     *
-     * Fixed Cinematic Background
-     * Cinematic Scroll 2.0
-     * Adaptive Background Darkness
-     * Logo Lighting
-     * Parallax Depth
-     * Premium Metadata
-     * Dynamic Logo Position
-     * Multiple Card Themes
-     * Background & Logo Quality Settings
-     * Performance Optimization
-     *
-     * Lampa Mobile
+     * MOB_INTERFACE 3.3.1 (Optimized)
+     * PREMIUM EXPERIENCE
      */
 
-    if (window.MOB_INTERFACE_V340_READY) return;
-    window.MOB_INTERFACE_V340_READY = true;
+    if (window.MOB_INTERFACE_V331_READY) return;
+    window.MOB_INTERFACE_V331_READY = true;
 
     var started = false;
 
     var activeRenderToken = 0;
     var currentActiveId = null;
+    var currentMovie = null;
+    var currentRender = null;
     var detailsCache = {};
 
     var slideshowTimer = null;
@@ -36,13 +24,12 @@
     var backgroundImage = null;
     var backgroundImageNext = null;
     var backgroundScrollEffect = null;
-    var backgroundGradient = null;
     var activeCardElement = null;
 
     var scrollEffectFrame = null;
-    var cleanupFrame = null;
 
     var domObserver = null;
+    var cleanupFrame = null;
     var activeDetailsRequest = null;
 
     var backgroundRequestId = 0;
@@ -51,6 +38,8 @@
     var slideshowIndex = 0;
     var slideshowLoading = false;
 
+    var darkLogoCache = {};
+
     var settings = [
         { id: 'mobile_interface_animation', value: true },
         { id: 'mobile_interface_ui_anim', value: true },
@@ -58,81 +47,63 @@
         { id: 'mobile_interface_theme', value: 'cinematic' },
         { id: 'mobile_interface_slideshow', value: true },
         { id: 'mobile_interface_slideshow_time', value: '10000' },
-
         { id: 'mobile_interface_slideshow_quality', value: 'w1280' },
         { id: 'mobile_interface_logo_size_v2', value: '125' },
         { id: 'mobile_interface_logo_quality', value: 'w500' },
-
         { id: 'mobile_interface_show_tagline', value: true },
         { id: 'mobile_interface_blocks_gap', value: '8px' },
         { id: 'mobile_interface_ratings_size', value: '0.45em' },
-        { id: 'mobile_interface_studios', value: true },
-
-        // Нові параметри 3.4.0
-        { id: 'mobile_interface_scroll_effect', value: true },
-        { id: 'mobile_interface_parallax', value: true },
-        { id: 'mobile_interface_logo_lighting', value: true },
-        { id: 'mobile_interface_adaptive_darkness', value: true }
+        { id: 'mobile_interface_studios', value: true }
     ];
 
-    settings.forEach(function (item) {
-        if (Lampa.Storage.get(item.id, 'unset') === 'unset') {
-            Lampa.Storage.set(item.id, item.value);
+    var cfg = {};
+
+    function syncSettings() {
+        var allowedThemes = ['cinematic', 'netflix', 'minimal', 'classic'];
+        var allowedBackdropQual = ['w500', 'w780', 'w1280', 'original'];
+        var allowedLogoQual = ['w300', 'w500', 'w780', 'original'];
+        var allowedEffects = ['fluid', 'cyber', 'cinematic', 'elastic', 'minimal'];
+
+        settings.forEach(function (item) {
+            var val = Lampa.Storage.get(item.id, 'unset');
+            if (val === 'unset') {
+                val = item.value;
+                Lampa.Storage.set(item.id, val);
+            }
+            cfg[item.id] = val;
+        });
+
+        if (allowedThemes.indexOf(cfg.mobile_interface_theme) === -1) {
+            cfg.mobile_interface_theme = 'cinematic';
         }
-    });
+        if (allowedBackdropQual.indexOf(cfg.mobile_interface_slideshow_quality) === -1) {
+            cfg.mobile_interface_slideshow_quality = 'w1280';
+        }
+        if (allowedLogoQual.indexOf(cfg.mobile_interface_logo_quality) === -1) {
+            cfg.mobile_interface_logo_quality = 'w500';
+        }
+        if (allowedEffects.indexOf(cfg.mobile_interface_ui_anim_effect) === -1) {
+            cfg.mobile_interface_ui_anim_effect = 'cinematic';
+        }
 
-    /*
-     * HELPERS
-     */
-
-    function getTheme() {
-        var theme = Lampa.Storage.get(
-            'mobile_interface_theme',
-            'cinematic'
-        );
-
-        var allowed = [
-            'cinematic',
-            'netflix',
-            'minimal',
-            'classic'
-        ];
-
-        return allowed.indexOf(theme) !== -1
-            ? theme
-            : 'cinematic';
+        var interval = parseInt(cfg.mobile_interface_slideshow_time, 10);
+        cfg._slideshowInterval = (!interval || interval < 1000) ? 10000 : interval;
     }
 
-    function getImageQuality(id, fallback, allowed) {
-        var quality = Lampa.Storage.get(id, fallback);
-
-        return allowed.indexOf(quality) !== -1
-            ? quality
-            : fallback;
+    function getTheme() {
+        return cfg.mobile_interface_theme || 'cinematic';
     }
 
     function getBackdropQuality() {
-        return getImageQuality(
-            'mobile_interface_slideshow_quality',
-            'w1280',
-            ['w500', 'w780', 'w1280', 'original']
-        );
+        return cfg.mobile_interface_slideshow_quality || 'w1280';
     }
 
     function getTitleLogoQuality() {
-        return getImageQuality(
-            'mobile_interface_logo_quality',
-            'w500',
-            ['w300', 'w500', 'w780', 'original']
-        );
+        return cfg.mobile_interface_logo_quality || 'w500';
     }
 
     function isMobile() {
         return window.innerWidth <= 600;
-    }
-
-    function isEnabled(id) {
-        return !!Lampa.Storage.get(id);
     }
 
     function isRenderValid($render, token) {
@@ -140,10 +111,6 @@
             $render &&
             $render.length &&
             document.body.contains($render[0]);
-    }
-
-    function clamp(value, min, max) {
-        return Math.max(min, Math.min(max, value));
     }
 
     /*
@@ -155,7 +122,6 @@
             clearInterval(slideshowTimer);
             slideshowTimer = null;
         }
-
         slideshowLoading = false;
     }
 
@@ -171,7 +137,6 @@
             try {
                 activeDetailsRequest.abort();
             } catch (e) {}
-
             activeDetailsRequest = null;
         }
     }
@@ -184,7 +149,6 @@
         stopSlideshow();
         stopActivityCheck();
         stopScrollEffect();
-
         invalidateBackgroundRequests();
 
         if (backgroundElement && backgroundElement.parentNode) {
@@ -195,7 +159,6 @@
         backgroundImage = null;
         backgroundImageNext = null;
         backgroundScrollEffect = null;
-        backgroundGradient = null;
         activeCardElement = null;
 
         activeBackdrops = [];
@@ -209,21 +172,18 @@
         }
 
         currentActiveId = null;
+        currentMovie = null;
+        currentRender = null;
 
         stopSlideshow();
         stopActivityCheck();
         stopScrollEffect();
         abortDetailsRequest();
-
         removeFixedBackground();
     }
 
     /*
-     * CINEMATIC SCROLL 2.0
-     *
-     * Фон не змінює геометрію.
-     * Blur і darkening працюють тільки
-     * на окремому overlay-шарі.
+     * SCROLL EFFECT (легший для GPU: акцент на затемненні)
      */
 
     function getActiveCardScrollTop() {
@@ -235,26 +195,14 @@
             0;
 
         var node = activeCardElement.parentElement;
-
-        while (
-            node &&
-            node !== document.body &&
-            node !== document.documentElement
-        ) {
+        while (node && node !== document.body && node !== document.documentElement) {
             if (node.scrollHeight > node.clientHeight + 10) {
                 var style = window.getComputedStyle(node);
-
-                var overflow = (
-                    (style.overflowY || '') +
-                    ' ' +
-                    (style.overflow || '')
-                );
-
+                var overflow = (style.overflowY || '') + ' ' + (style.overflow || '');
                 if (/auto|scroll|overlay/.test(overflow)) {
                     total += node.scrollTop || 0;
                 }
             }
-
             node = node.parentElement;
         }
 
@@ -262,107 +210,35 @@
     }
 
     function updateScrollEffect() {
-        if (
-            !backgroundElement ||
-            !backgroundScrollEffect
-        ) return;
-
-        if (scrollEffectFrame) return;
+        if (!backgroundElement || !backgroundScrollEffect || scrollEffectFrame) return;
 
         scrollEffectFrame = requestAnimationFrame(function () {
             scrollEffectFrame = null;
-
-            if (
-                !backgroundElement ||
-                !backgroundScrollEffect
-            ) return;
+            if (!backgroundElement || !backgroundScrollEffect) return;
 
             var scrollTop = getActiveCardScrollTop();
+            var progress = Math.max(0, Math.min(1, scrollTop / 550));
+            progress = progress * progress * (3 - 2 * progress);
 
-            if (!isEnabled('mobile_interface_scroll_effect')) {
-                backgroundScrollEffect.style.setProperty(
-                    '--mi-scroll-blur',
-                    '0px'
-                );
+            // М'який blur (до 4px замість 7px) + плавне затемнення до 45%
+            var blur = (progress * 4).toFixed(2);
+            var dark = (progress * 0.45).toFixed(3);
 
-                backgroundScrollEffect.style.setProperty(
-                    '--mi-scroll-dark',
-                    '0'
-                );
-            } else {
-                /*
-                 * Ефект починається поступово
-                 * і досягає максимуму після 550 px.
-                 */
-
-                var progress = clamp(scrollTop / 550, 0, 1);
-
-                // Smoothstep
-                progress = progress * progress *
-                    (3 - 2 * progress);
-
-                var blur = progress * 7;
-                var dark = progress * 0.42;
-
-                backgroundScrollEffect.style.setProperty(
-                    '--mi-scroll-blur',
-                    blur.toFixed(2) + 'px'
-                );
-
-                backgroundScrollEffect.style.setProperty(
-                    '--mi-scroll-dark',
-                    dark.toFixed(3)
-                );
-            }
-
-            /*
-             * PARALLAX DEPTH
-             *
-             * Невелике зміщення контенту.
-             * Фонове зображення не рухається.
-             */
-
-            if (activeCardElement) {
-                var parallax = isEnabled(
-                    'mobile_interface_parallax'
-                ) ? progressValue(scrollTop) * -12 : 0;
-
-                activeCardElement.style.setProperty(
-                    '--mi-parallax-y',
-                    parallax.toFixed(2) + 'px'
-                );
-            }
+            backgroundScrollEffect.style.setProperty('--mi-scroll-blur', blur + 'px');
+            backgroundScrollEffect.style.setProperty('--mi-scroll-dark', dark);
         });
-    }
-
-    function progressValue(scrollTop) {
-        var progress = clamp(scrollTop / 550, 0, 1);
-
-        return progress * progress *
-            (3 - 2 * progress);
     }
 
     function startScrollEffect() {
         stopScrollEffect();
+        if (!backgroundElement || !backgroundScrollEffect) return;
 
-        if (!backgroundElement) return;
-
-        window.addEventListener(
-            'scroll',
-            updateScrollEffect,
-            true
-        );
-
+        window.addEventListener('scroll', updateScrollEffect, { passive: true, capture: true });
         updateScrollEffect();
     }
 
     function stopScrollEffect() {
-        window.removeEventListener(
-            'scroll',
-            updateScrollEffect,
-            true
-        );
-
+        window.removeEventListener('scroll', updateScrollEffect, { capture: true });
         if (scrollEffectFrame) {
             cancelAnimationFrame(scrollEffectFrame);
             scrollEffectFrame = null;
@@ -374,164 +250,33 @@
      */
 
     function getSlideshowInterval() {
-        var interval = parseInt(
-            Lampa.Storage.get(
-                'mobile_interface_slideshow_time',
-                '10000'
-            ),
-            10
-        );
-
-        if (!interval || interval < 1000) {
-            interval = 10000;
-        }
-
-        return interval;
+        return cfg._slideshowInterval || 10000;
     }
 
     function updateBackgroundAnimation() {
         if (!backgroundImage || !backgroundImageNext) return;
 
-        var enabled = isEnabled('mobile_interface_animation');
-        var slideshowEnabled = isEnabled(
-            'mobile_interface_slideshow'
-        );
+        var enabled = !!cfg.mobile_interface_animation;
+        var slideshowEnabled = !!cfg.mobile_interface_slideshow;
+        var duration = slideshowEnabled ? getSlideshowInterval() * 2 : 28000;
 
-        var duration = slideshowEnabled
-            ? getSlideshowInterval() * 2
-            : 28000;
-
-        [backgroundImage, backgroundImageNext].forEach(
-            function (img) {
-                img.style.setProperty(
-                    '--mi-kenburns-duration',
-                    duration + 'ms'
-                );
-
-                if (enabled) {
-                    img.classList.add('mi-kenburns');
-                } else {
-                    img.classList.remove('mi-kenburns');
-                }
+        [backgroundImage, backgroundImageNext].forEach(function (img) {
+            img.style.setProperty('--mi-kenburns-duration', duration + 'ms');
+            if (enabled) {
+                img.classList.add('mi-kenburns');
+            } else {
+                img.classList.remove('mi-kenburns');
             }
-        );
+        });
     }
 
     function restartImageAnimation(img) {
         if (!img) return;
-
         img.classList.remove('mi-kenburns');
-
-        if (isEnabled('mobile_interface_animation')) {
+        if (cfg.mobile_interface_animation) {
             void img.offsetWidth;
             img.classList.add('mi-kenburns');
         }
-    }
-
-    /*
-     * ADAPTIVE BACKGROUND DARKNESS
-     *
-     * Аналізуємо яскравість зображення.
-     * Для світлих кадрів додаємо затемнення.
-     * Для темних кадрів зменшуємо його.
-     */
-
-    function analyzeBackground(src, token) {
-        if (
-            !backgroundElement ||
-            token !== activeRenderToken ||
-            !isEnabled('mobile_interface_adaptive_darkness')
-        ) {
-            if (backgroundElement) {
-                backgroundElement.style.setProperty(
-                    '--mi-adaptive-dark',
-                    '0.12'
-                );
-            }
-
-            return;
-        }
-
-        var img = new Image();
-        img.crossOrigin = 'Anonymous';
-
-        img.onload = function () {
-            if (
-                token !== activeRenderToken ||
-                !backgroundElement
-            ) return;
-
-            try {
-                var canvas = document.createElement('canvas');
-                var ctx = canvas.getContext('2d', {
-                    willReadFrequently: true
-                });
-
-                canvas.width = 32;
-                canvas.height = 32;
-
-                ctx.drawImage(img, 0, 0, 32, 32);
-
-                var pixels = ctx.getImageData(
-                    0, 0, 32, 32
-                ).data;
-
-                var total = 0;
-                var count = 0;
-
-                for (var i = 0; i < pixels.length; i += 4) {
-                    if (pixels[i + 3] < 50) continue;
-
-                    total += (
-                        pixels[i] * 299 +
-                        pixels[i + 1] * 587 +
-                        pixels[i + 2] * 114
-                    ) / 1000;
-
-                    count++;
-                }
-
-                if (!count) return;
-
-                var brightness = total / count;
-
-                /*
-                 * Світлий фон: більше затемнення.
-                 * Темний фон: менше затемнення.
-                 */
-
-                var darkness = clamp(
-                    0.08 + (brightness / 255) * 0.22,
-                    0.08,
-                    0.30
-                );
-
-                backgroundElement.style.setProperty(
-                    '--mi-adaptive-dark',
-                    darkness.toFixed(3)
-                );
-
-            } catch (e) {
-                backgroundElement.style.setProperty(
-                    '--mi-adaptive-dark',
-                    '0.16'
-                );
-            }
-        };
-
-        img.onerror = function () {
-            if (
-                token === activeRenderToken &&
-                backgroundElement
-            ) {
-                backgroundElement.style.setProperty(
-                    '--mi-adaptive-dark',
-                    '0.16'
-                );
-            }
-        };
-
-        img.src = src;
     }
 
     /*
@@ -547,41 +292,26 @@
         backgroundElement.className = 'mi-fixed-background';
         backgroundElement.setAttribute('aria-hidden', 'true');
 
-        backgroundElement.style.setProperty(
-            '--mi-adaptive-dark',
-            '0.14'
-        );
-
         backgroundImage = document.createElement('img');
-        backgroundImage.className =
-            'mi-fixed-background__image visible';
+        backgroundImage.className = 'mi-fixed-background__image visible';
+        backgroundImage.decoding = 'async';
 
         backgroundImageNext = document.createElement('img');
-        backgroundImageNext.className =
-            'mi-fixed-background__image';
+        backgroundImageNext.className = 'mi-fixed-background__image';
+        backgroundImageNext.decoding = 'async';
 
         backgroundScrollEffect = document.createElement('div');
-        backgroundScrollEffect.className =
-            'mi-fixed-background__scroll-effect';
+        backgroundScrollEffect.className = 'mi-fixed-background__scroll-effect';
+        backgroundScrollEffect.style.setProperty('--mi-scroll-blur', '0px');
+        backgroundScrollEffect.style.setProperty('--mi-scroll-dark', '0');
 
-        backgroundScrollEffect.style.setProperty(
-            '--mi-scroll-blur',
-            '0px'
-        );
-
-        backgroundScrollEffect.style.setProperty(
-            '--mi-scroll-dark',
-            '0'
-        );
-
-        backgroundGradient = document.createElement('div');
-        backgroundGradient.className =
-            'mi-fixed-background__gradient';
+        var gradient = document.createElement('div');
+        gradient.className = 'mi-fixed-background__gradient';
 
         backgroundElement.appendChild(backgroundImage);
         backgroundElement.appendChild(backgroundImageNext);
         backgroundElement.appendChild(backgroundScrollEffect);
-        backgroundElement.appendChild(backgroundGradient);
+        backgroundElement.appendChild(gradient);
 
         document.body.appendChild(backgroundElement);
 
@@ -601,8 +331,15 @@
             return;
         }
 
+        // Якщо це вже поточний фон — не перезавантажуємо
+        if (backgroundImage && backgroundImage.src === url) {
+            if (callback) callback(true);
+            return;
+        }
+
         var requestId = ++backgroundRequestId;
         var preload = new Image();
+        preload.decoding = 'async';
 
         preload.onload = function () {
             if (
@@ -620,7 +357,6 @@
 
             next.onload = null;
             next.onerror = null;
-
             next.src = url;
 
             restartImageAnimation(next);
@@ -631,14 +367,12 @@
             backgroundImage = next;
             backgroundImageNext = current;
 
-            analyzeBackground(url, token);
-
             if (callback) callback(true);
         };
 
         preload.onerror = function () {
-            if (requestId === backgroundRequestId) {
-                if (callback) callback(false);
+            if (requestId === backgroundRequestId && callback) {
+                callback(false);
             }
         };
 
@@ -646,12 +380,11 @@
     }
 
     /*
-     * ACTIVITY CHECK
+     * ACTIVITY CHECK & DOM OBSERVER
      */
 
     function checkCardPresence() {
         if (!activeCardElement || !backgroundElement) return;
-
         if (
             !document.body.contains(activeCardElement) ||
             !activeCardElement.getClientRects().length
@@ -662,26 +395,14 @@
 
     function checkActiveActivity() {
         if (!activeCardElement || !backgroundElement) return;
-
         try {
-            var active = null;
-
-            if (
-                Lampa.Activity &&
-                typeof Lampa.Activity.active === 'function'
-            ) {
-                active = Lampa.Activity.active();
-            }
-
+            var active = (Lampa.Activity && typeof Lampa.Activity.active === 'function')
+                ? Lampa.Activity.active()
+                : null;
             if (!active) return;
 
             var component = active.component || '';
-
-            if (
-                component &&
-                component !== 'full' &&
-                component !== 'full_start'
-            ) {
+            if (component && component !== 'full' && component !== 'full_start') {
                 cleanupActiveCard(true);
             }
         } catch (e) {}
@@ -689,7 +410,6 @@
 
     function startActivityCheck() {
         stopActivityCheck();
-
         if (!activeCardElement || !backgroundElement) return;
 
         activityCheckTimer = setInterval(function () {
@@ -697,28 +417,18 @@
                 stopActivityCheck();
                 return;
             }
-
             checkActiveActivity();
-
             if (backgroundElement) {
                 checkCardPresence();
             }
-        }, 250);
+        }, 700);
     }
-
-    /*
-     * DOM OBSERVER
-     */
 
     function startDomObserver() {
         if (domObserver || !document.body) return;
 
         domObserver = new MutationObserver(function () {
-            if (
-                !activeCardElement ||
-                !backgroundElement ||
-                cleanupFrame
-            ) return;
+            if (!activeCardElement || !backgroundElement || cleanupFrame) return;
 
             cleanupFrame = requestAnimationFrame(function () {
                 cleanupFrame = null;
@@ -740,12 +450,7 @@
 
     function getBackdropUrl(item) {
         if (!item || !item.file_path) return '';
-
-        return Lampa.TMDB.image(
-            '/t/p/' +
-            getBackdropQuality() +
-            item.file_path
-        );
+        return Lampa.TMDB.image('/t/p/' + getBackdropQuality() + item.file_path);
     }
 
     function startPosterSlideshow(items, token) {
@@ -757,7 +462,7 @@
         updateBackgroundAnimation();
 
         if (
-            !isEnabled('mobile_interface_slideshow') ||
+            !cfg.mobile_interface_slideshow ||
             !activeBackdrops ||
             activeBackdrops.length < 2 ||
             token !== activeRenderToken
@@ -776,17 +481,10 @@
                 return;
             }
 
-            checkActiveActivity();
+            if (slideshowLoading) return;
 
-            if (!backgroundElement || slideshowLoading) return;
-
-            var nextIndex = (
-                slideshowIndex + 1
-            ) % activeBackdrops.length;
-
-            var url = getBackdropUrl(
-                activeBackdrops[nextIndex]
-            );
+            var nextIndex = (slideshowIndex + 1) % activeBackdrops.length;
+            var url = getBackdropUrl(activeBackdrops[nextIndex]);
 
             if (!url) {
                 slideshowIndex = nextIndex;
@@ -794,35 +492,23 @@
             }
 
             slideshowLoading = true;
-
             setFixedBackground(url, token, function (success) {
                 if (token !== activeRenderToken) return;
-
                 slideshowLoading = false;
-
                 if (success) {
                     slideshowIndex = nextIndex;
                 }
             });
-
         }, interval);
     }
 
     function restartActiveSlideshow() {
         if (!activeCardElement || !backgroundElement) return;
-
         updateBackgroundAnimation();
-
-        startPosterSlideshow(
-            activeBackdrops,
-            activeRenderToken
-        );
+        startPosterSlideshow(activeBackdrops, activeRenderToken);
 
         if (activeBackdrops.length) {
-            var url = getBackdropUrl(
-                activeBackdrops[slideshowIndex]
-            );
-
+            var url = getBackdropUrl(activeBackdrops[slideshowIndex]);
             if (url) {
                 setFixedBackground(url, activeRenderToken);
             }
@@ -830,10 +516,15 @@
     }
 
     /*
-     * IMAGE ANALYSIS
+     * IMAGE ANALYSIS (з кешем)
      */
 
     function isImageDark(src, callback) {
+        if (Object.prototype.hasOwnProperty.call(darkLogoCache, src)) {
+            callback(darkLogoCache[src]);
+            return;
+        }
+
         var img = new Image();
         img.crossOrigin = 'Anonymous';
 
@@ -841,47 +532,27 @@
             try {
                 var canvas = document.createElement('canvas');
                 var ctx = canvas.getContext('2d');
+                canvas.width = canvas.height = 32;
+                ctx.drawImage(img, 0, 0, 32, 32);
 
-                canvas.width = canvas.height = 40;
-
-                ctx.drawImage(img, 0, 0, 40, 40);
-
-                var pixels = ctx.getImageData(
-                    0, 0, 40, 40
-                ).data;
-
+                var pixels = ctx.getImageData(0, 0, 32, 32).data;
                 var total = 0;
                 var count = 0;
                 var hasColor = false;
 
                 for (var i = 0; i < pixels.length; i += 4) {
                     if (pixels[i + 3] < 50) continue;
-
-                    var r = pixels[i];
-                    var g = pixels[i + 1];
-                    var b = pixels[i + 2];
-
-                    total += (
-                        r * 299 +
-                        g * 587 +
-                        b * 114
-                    ) / 1000;
-
+                    var r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+                    total += (r * 299 + g * 587 + b * 114) / 1000;
                     count++;
-
-                    if (
-                        Math.max(r, g, b) -
-                        Math.min(r, g, b) > 30
-                    ) {
+                    if (Math.max(r, g, b) - Math.min(r, g, b) > 30) {
                         hasColor = true;
                     }
                 }
 
-                callback(
-                    count > 0 &&
-                    total / count < 110 &&
-                    !hasColor
-                );
+                var result = count > 0 && (total / count) < 110 && !hasColor;
+                darkLogoCache[src] = result;
+                callback(result);
             } catch (e) {
                 callback(false);
             }
@@ -900,15 +571,10 @@
 
     function restoreTitleText($title, fallbackText) {
         if (!$title || !$title.length) return;
-
-        var text = fallbackText ||
-            $title.attr('data-mi-title') ||
-            '';
+        var text = fallbackText || $title.attr('data-mi-title') || '';
 
         $title
-            .removeClass(
-                'mi-logo-wide mi-logo-tall mi-logo-standard'
-            )
+            .removeClass('mi-logo-wide mi-logo-tall mi-logo-standard')
             .addClass('mi-title-text-mode')
             .empty();
 
@@ -921,10 +587,7 @@
         if (!img || !img.naturalWidth || !img.naturalHeight) return;
 
         var ratio = img.naturalWidth / img.naturalHeight;
-
-        $title.removeClass(
-            'mi-logo-wide mi-logo-tall mi-logo-standard'
-        );
+        $title.removeClass('mi-logo-wide mi-logo-tall mi-logo-standard');
 
         if (ratio >= 2.35) {
             $title.addClass('mi-logo-wide');
@@ -938,10 +601,7 @@
     }
 
     function applyTitleLogo(data, movie, $render, token) {
-        var $title = $render.find(
-            '.full-start-new__title'
-        ).first();
-
+        var $title = $render.find('.full-start-new__title').first();
         if (!$title.length) return;
 
         var fallbackText = movie.title ||
@@ -952,30 +612,18 @@
 
         $title.attr('data-mi-title', fallbackText);
 
-        var logos = data.images && data.images.logos
-            ? data.images.logos
-            : [];
-
+        var logos = (data && data.images && data.images.logos) ? data.images.logos : [];
         if (!logos.length) {
             restoreTitleText($title, fallbackText);
             return;
         }
 
         var language = Lampa.Storage.get('language') || 'uk';
-
         var logo =
-            logos.filter(function (item) {
-                return item.iso_639_1 === language;
-            })[0] ||
-            logos.filter(function (item) {
-                return item.iso_639_1 === 'uk';
-            })[0] ||
-            logos.filter(function (item) {
-                return item.iso_639_1 === 'en';
-            })[0] ||
-            logos.filter(function (item) {
-                return item.iso_639_1 === null;
-            })[0] ||
+            logos.filter(function (item) { return item.iso_639_1 === language; })[0] ||
+            logos.filter(function (item) { return item.iso_639_1 === 'uk'; })[0] ||
+            logos.filter(function (item) { return item.iso_639_1 === 'en'; })[0] ||
+            logos.filter(function (item) { return item.iso_639_1 === null; })[0] ||
             logos[0];
 
         if (!logo || !logo.file_path) {
@@ -984,30 +632,26 @@
         }
 
         var logoUrl = Lampa.TMDB.image(
-            '/t/p/' +
-            getTitleLogoQuality() +
-            logo.file_path.replace('.svg', '.png')
+            '/t/p/' + getTitleLogoQuality() + logo.file_path.replace('.svg', '.png')
         );
 
         var image = new Image();
+        image.decoding = 'async';
 
         image.onload = function () {
             if (!isRenderValid($render, token)) return;
 
             var $img = $('<img>')
                 .attr('src', logoUrl)
-                .attr('alt', fallbackText);
+                .attr('alt', fallbackText)
+                .attr('decoding', 'async');
 
             $img.on('load', function () {
                 if (!isRenderValid($render, token)) return;
-
                 detectLogoShape(this, $title);
             });
 
-            $title
-                .removeClass('mi-title-text-mode')
-                .empty()
-                .append($img);
+            $title.removeClass('mi-title-text-mode').empty().append($img);
 
             if ($img[0].complete) {
                 detectLogoShape($img[0], $title);
@@ -1016,7 +660,6 @@
 
         image.onerror = function () {
             if (token !== activeRenderToken) return;
-
             restoreTitleText($title, fallbackText);
         };
 
@@ -1029,45 +672,29 @@
 
     function chooseStudio(data, movie) {
         var isTv = !!(movie.name || movie.first_air_date);
-
-        var primary = isTv
-            ? (data.networks || [])
-            : (data.production_companies || []);
-
-        var secondary = isTv
-            ? (data.production_companies || [])
-            : (data.networks || []);
-
-        var candidates = primary.concat(secondary);
-
-        candidates = candidates.filter(function (item) {
+        var primary = isTv ? (data.networks || []) : (data.production_companies || []);
+        var secondary = isTv ? (data.production_companies || []) : (data.networks || []);
+        var candidates = primary.concat(secondary).filter(function (item) {
             return item && item.logo_path;
         });
-
-        if (!candidates.length) return null;
-
-        return candidates[0];
+        return candidates.length ? candidates[0] : null;
     }
 
     function applyStudioLogo(data, movie, $render, token) {
         $render.find('.studio-header-brand').remove();
 
-        if (!isEnabled('mobile_interface_studios')) return;
+        if (!cfg.mobile_interface_studios || !data) return;
 
         var studio = chooseStudio(data, movie);
-
         if (!studio || !studio.logo_path) return;
 
-        var studioUrl = Lampa.TMDB.image(
-            '/t/p/w200' + studio.logo_path
-        );
-
+        var studioUrl = Lampa.TMDB.image('/t/p/w200' + studio.logo_path);
         var $brand = $('<div class="studio-header-brand"></div>');
-
         var $img = $('<img>')
             .attr('src', studioUrl)
             .attr('alt', studio.name || '')
-            .attr('loading', 'eager');
+            .attr('loading', 'eager')
+            .attr('decoding', 'async');
 
         $brand.append($img);
 
@@ -1091,35 +718,25 @@
             }
         });
 
-        var $title = $render.find(
-            '.full-start-new__title'
-        ).first();
-
+        var $title = $render.find('.full-start-new__title').first();
         if ($title.length) {
             $title.before($brand);
         }
     }
 
     /*
-     * PREMIUM METADATA
+     * METADATA
      */
 
     function hideDuplicateHeaderMetadata($render) {
-        var $right = $render.find(
-            '.full-start-new__right'
-        ).first();
-
+        var $right = $render.find('.full-start-new__right').first();
         if (!$right.length) return;
 
-        var title = $right.find(
-            '.full-start-new__title'
-        ).first()[0];
-
+        var title = $right.find('.full-start-new__title').first()[0];
         if (!title) return;
 
         $right.children().each(function () {
             var el = this;
-
             if (
                 el === title ||
                 el.classList.contains('plugin-meta-row') ||
@@ -1128,14 +745,9 @@
                 el.classList.contains('studio-header-brand')
             ) return;
 
-            if (el.querySelector(
-                '.full-start-new__title, .full-start-new__buttons'
-            )) return;
+            if (el.querySelector('.full-start-new__title, .full-start-new__buttons')) return;
 
-            var text = (el.textContent || '')
-                .replace(/\s+/g, ' ')
-                .trim();
-
+            var text = (el.textContent || '').replace(/\s+/g, ' ').trim();
             if (
                 text.length < 3 ||
                 text.length > 90 ||
@@ -1143,20 +755,17 @@
             ) return;
 
             if (el.compareDocumentPosition(title) & 4) {
-                el.classList.add('mi340-header-meta-hidden');
+                el.classList.add('mi330-header-meta-hidden');
             }
         });
     }
 
     function formatTime(mins) {
         if (!mins) return '';
-
         var h = Math.floor(mins / 60);
         var m = mins % 60;
-
         if (h && m) return h + ' год ' + m + ' хв';
         if (h) return h + ' год';
-
         return m + ' хв';
     }
 
@@ -1166,67 +775,37 @@
         var movie = event.data.movie || {};
         var $meta = $('<div class="plugin-meta-row"></div>');
 
-        function addText(value, type) {
-            if (
-                value === undefined ||
-                value === null ||
-                value === ''
-            ) return;
-
+        function addText(value) {
+            if (value === undefined || value === null || value === '') return;
             if ($meta.children().length) {
-                $meta.append(
-                    '<span class="info-separator">•</span>'
-                );
+                $meta.append('<span class="info-separator">•</span>');
             }
-
-            $('<div class="info-text-item"></div>')
-                .addClass(type || '')
-                .text(String(value))
-                .appendTo($meta);
+            $('<div class="info-text-item"></div>').text(String(value)).appendTo($meta);
         }
 
-        var date = movie.release_date ||
-            movie.first_air_date || '';
-
-        addText(
-            date ? date.substring(0, 4) : '',
-            'meta-year'
-        );
+        var date = movie.release_date || movie.first_air_date || '';
+        addText(date ? date.substring(0, 4) : '');
 
         var country = '';
-
-        if (
-            movie.production_countries &&
-            movie.production_countries.length
-        ) {
-            country = movie.production_countries[0].name ||
-                movie.production_countries[0].iso_3166_1 || '';
-        } else if (
-            movie.origin_country &&
-            movie.origin_country.length
-        ) {
+        if (movie.production_countries && movie.production_countries.length) {
+            country = movie.production_countries[0].name || movie.production_countries[0].iso_3166_1 || '';
+        } else if (movie.origin_country && movie.origin_country.length) {
             country = movie.origin_country[0];
         }
-
-        addText(country, 'meta-country');
+        addText(country);
 
         var runtime = movie.runtime || (
-            movie.episode_run_time &&
-            movie.episode_run_time.length
+            movie.episode_run_time && movie.episode_run_time.length
                 ? movie.episode_run_time[0]
                 : 0
         );
-
-        if (runtime) {
-            addText(formatTime(runtime), 'meta-runtime');
-        }
+        if (runtime) addText(formatTime(runtime));
 
         if (movie.genres && movie.genres.length) {
             addText(
                 movie.genres.slice(0, 2).map(function (genre) {
                     return genre.name || '';
-                }).filter(Boolean).join(', '),
-                'meta-genres'
+                }).filter(Boolean).join(', ')
             );
         }
 
@@ -1234,13 +813,9 @@
         var $rates = $card.find('.full-start__rates').first();
 
         if (!$rates.length) {
-            var $native = $card.find(
-                '.rate--tmdb, .rate--imdb, .rate--kp'
-            );
-
+            var $native = $card.find('.rate--tmdb, .rate--imdb, .rate--kp');
             if ($native.length) {
                 $rates = $('<div class="full-start__rates"></div>');
-
                 $native.each(function () {
                     $rates.append(this);
                 });
@@ -1249,11 +824,8 @@
 
         if ($rates.length) {
             if ($meta.children().length) {
-                $meta.append(
-                    '<span class="info-separator">•</span>'
-                );
+                $meta.append('<span class="info-separator">•</span>');
             }
-
             $rates.appendTo($meta);
         }
 
@@ -1261,7 +833,7 @@
     }
 
     /*
-     * MOVIE DETAILS
+     * MOVIE DETAILS + INSTANT FALLBACK BACKDROP
      */
 
     function applyMovieDetailsData(data, movie, $render, token) {
@@ -1271,35 +843,24 @@
         applyStudioLogo(data, movie, $render, token);
 
         if (data.images && data.images.backdrops) {
-            var backdrops = data.images.backdrops.filter(
-                function (item) {
-                    return item.aspect_ratio > 1.5 &&
-                        (!item.iso_639_1 ||
-                         item.iso_639_1 === 'xx');
-                }
-            );
+            var backdrops = data.images.backdrops.filter(function (item) {
+                return item.aspect_ratio > 1.5 &&
+                    (!item.iso_639_1 || item.iso_639_1 === 'xx');
+            });
 
             if (!backdrops.length) {
-                backdrops = data.images.backdrops.filter(
-                    function (item) {
-                        return item.aspect_ratio > 1.5;
-                    }
-                );
+                backdrops = data.images.backdrops.filter(function (item) {
+                    return item.aspect_ratio > 1.5;
+                });
             }
 
             if (backdrops.length) {
                 backdrops.sort(function (a, b) {
-                    return (b.vote_average || 0) -
-                        (a.vote_average || 0);
+                    return (b.vote_average || 0) - (a.vote_average || 0);
                 });
 
                 backdrops = backdrops.slice(0, 15);
-
-                setFixedBackground(
-                    getBackdropUrl(backdrops[0]),
-                    token
-                );
-
+                setFixedBackground(getBackdropUrl(backdrops[0]), token);
                 startPosterSlideshow(backdrops, token);
             }
         }
@@ -1308,70 +869,46 @@
     }
 
     function loadMovieDetails(movie, $render, token) {
+        // Миттєвий стартовий фон із самого об'єкта movie, не чекаючи запиту images
+        if (movie && movie.backdrop_path) {
+            var instantUrl = Lampa.TMDB.image('/t/p/' + getBackdropQuality() + movie.backdrop_path);
+            setFixedBackground(instantUrl, token);
+        }
+
         var id = movie.id;
-
-        var type = (movie.name || movie.first_air_date)
-            ? 'tv'
-            : 'movie';
-
+        var type = (movie.name || movie.first_air_date) ? 'tv' : 'movie';
         var key = type + ':' + id;
 
         currentActiveId = key;
-
         abortDetailsRequest();
 
         if (detailsCache[key]) {
-            applyMovieDetailsData(
-                detailsCache[key],
-                movie,
-                $render,
-                token
-            );
-
+            applyMovieDetailsData(detailsCache[key], movie, $render, token);
             return;
         }
 
         var request = $.ajax({
-            url: 'https://api.themoviedb.org/3/' +
-                type +
-                '/' +
-                id +
-                '?api_key=' +
-                Lampa.TMDB.key() +
+            url: 'https://api.themoviedb.org/3/' + type + '/' + id +
+                '?api_key=' + Lampa.TMDB.key() +
                 '&append_to_response=images&include_image_language=uk,en,null',
-
             type: 'GET',
             dataType: 'json',
             timeout: 12000,
-
             success: function (data) {
-                if (
-                    !data ||
-                    token !== activeRenderToken ||
-                    currentActiveId !== key
-                ) return;
+                if (!data || token !== activeRenderToken || currentActiveId !== key) return;
 
                 detailsCache[key] = data;
-
                 var keys = Object.keys(detailsCache);
-
                 if (keys.length > 100) {
                     delete detailsCache[keys[0]];
                 }
 
-                applyMovieDetailsData(
-                    data,
-                    movie,
-                    $render,
-                    token
-                );
+                applyMovieDetailsData(data, movie, $render, token);
             },
-
             error: function () {}
         });
 
         activeDetailsRequest = request;
-
         request.always(function () {
             if (activeDetailsRequest === request) {
                 activeDetailsRequest = null;
@@ -1380,371 +917,151 @@
     }
 
     /*
-     * THEME
+     * THEME & STYLES
      */
 
     function applyThemeToCard(card) {
         if (!card) return;
-
-        card.setAttribute(
-            'data-mi-theme',
-            getTheme()
-        );
+        card.setAttribute('data-mi-theme', getTheme());
     }
 
     function refreshActiveTheme() {
+        syncSettings();
         if (activeCardElement) {
             applyThemeToCard(activeCardElement);
         }
-
         applyStyles();
     }
 
-    /*
-     * STYLES
-     */
-
     function applyStyles() {
-        var style = document.getElementById(
-            'mobile-interface-styles'
-        );
-
+        var style = document.getElementById('mobile-interface-styles');
         if (!style) {
             style = document.createElement('style');
             style.id = 'mobile-interface-styles';
             document.head.appendChild(style);
         }
 
-        var posterAnim = isEnabled(
-            'mobile_interface_animation'
-        );
-
-        var uiAnim = isEnabled(
-            'mobile_interface_ui_anim'
-        );
-
-        var effect = Lampa.Storage.get(
-            'mobile_interface_ui_anim_effect',
-            'cinematic'
-        );
-
-        var logoHeight = Lampa.Storage.get(
-            'mobile_interface_logo_size_v2',
-            '125'
-        );
-
-        var showTagline = isEnabled(
-            'mobile_interface_show_tagline'
-        );
-
-        var gap = Lampa.Storage.get(
-            'mobile_interface_blocks_gap',
-            '8px'
-        );
-
-        var ratingSize = Lampa.Storage.get(
-            'mobile_interface_ratings_size',
-            '0.45em'
-        );
-
-        var logoLighting = isEnabled(
-            'mobile_interface_logo_lighting'
-        );
-
-        var parallax = isEnabled(
-            'mobile_interface_parallax'
-        );
-
-        var adaptiveDarkness = isEnabled(
-            'mobile_interface_adaptive_darkness'
-        );
-
-        var effects = [
-            'fluid',
-            'cyber',
-            'cinematic',
-            'elastic',
-            'minimal'
-        ];
-
-        if (effects.indexOf(effect) === -1) {
-            effect = 'cinematic';
-        }
+        var uiAnim = !!cfg.mobile_interface_ui_anim;
+        var effect = cfg.mobile_interface_ui_anim_effect || 'cinematic';
+        var logoHeight = cfg.mobile_interface_logo_size_v2 || '125';
+        var showTagline = !!cfg.mobile_interface_show_tagline;
+        var gap = cfg.mobile_interface_blocks_gap || '8px';
+        var ratingSize = cfg.mobile_interface_ratings_size || '0.45em';
 
         var timing = effect === 'elastic'
             ? 'cubic-bezier(0.34,1.56,0.64,1)'
             : 'cubic-bezier(0.16,1,0.3,1)';
 
         var enter = uiAnim
-            ? 'animation:anim_' + effect + ' .8s ' +
-              timing + ' both;'
+            ? 'animation:anim_' + effect + ' .65s ' + timing + ' both;'
             : '';
 
         var css = '';
-
-        /*
-         * KEYFRAMES
-         */
-
-        css += '@keyframes kenBurnsEffect{0%{transform:scale(1)}50%{transform:scale(1.075)}100%{transform:scale(1)}}';
-
-        css += '@keyframes anim_fluid{0%{opacity:0;transform:translate3d(0,22px,0) scale(.97);filter:blur(7px)}100%{opacity:1;transform:none;filter:blur(0)}}';
-
-        css += '@keyframes anim_cyber{0%{opacity:0;transform:translate3d(-24px,0,0);filter:brightness(1.4)}100%{opacity:1;transform:none;filter:brightness(1)}}';
-
-        css += '@keyframes anim_cinematic{0%{opacity:0;transform:translate3d(0,18px,0) scale(1.025);filter:blur(6px)}100%{opacity:1;transform:none;filter:blur(0)}}';
-
-        css += '@keyframes anim_elastic{0%{opacity:0;transform:scale(.88)}75%{opacity:1;transform:scale(1.025)}100%{opacity:1;transform:scale(1)}}';
-
-        css += '@keyframes anim_minimal{0%{opacity:0;transform:translateY(9px)}100%{opacity:1;transform:translateY(0)}}';
-
-        /*
-         * BASE MOBILE LAYOUT
-         */
+        css += '@keyframes kenBurnsEffect{0%{transform:translate3d(0,0,0) scale(1)}50%{transform:translate3d(0,0,0) scale(1.065)}100%{transform:translate3d(0,0,0) scale(1)}}';
+        css += '@keyframes anim_fluid{0%{opacity:0;transform:translate3d(0,18px,0) scale(.98)}100%{opacity:1;transform:none}}';
+        css += '@keyframes anim_cyber{0%{opacity:0;transform:translate3d(-20px,0,0)}100%{opacity:1;transform:none}}';
+        css += '@keyframes anim_cinematic{0%{opacity:0;transform:translate3d(0,16px,0) scale(1.02)}100%{opacity:1;transform:none}}';
+        css += '@keyframes anim_elastic{0%{opacity:0;transform:scale(.9)}75%{opacity:1;transform:scale(1.02)}100%{opacity:1;transform:scale(1)}}';
+        css += '@keyframes anim_minimal{0%{opacity:0;transform:translateY(8px)}100%{opacity:1;transform:translateY(0)}}';
 
         css += '@media screen and (max-width:600px){';
-
-        /*
-         * FIXED BACKGROUND
-         *
-         * Геометрія фонового зображення
-         * збережена без змін.
-         */
-
-        css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;--mi-adaptive-dark:.14;}';
-
-        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center 35%!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity,transform;}';
-
+        css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;contain:strict;}';
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center 35%!important;opacity:0;transition:opacity 1.1s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.06) contrast(1.04);will-change:opacity,transform;}';
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
-
         css += '.mi-fixed-background__image.visible{opacity:1!important;}';
-
-        /*
-         * ADAPTIVE DARKNESS
-         */
-
-        css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(0,0,0,var(--mi-adaptive-dark,.14)) 0%,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);transition:background 1.2s ease;}';
-
-        /*
-         * SCROLL BLUR & DARKENING
-         */
-
-        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:1!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;-webkit-backdrop-filter:blur(var(--mi-scroll-blur,0px));backdrop-filter:blur(var(--mi-scroll-blur,0px));transition:background .15s linear,backdrop-filter .15s linear,-webkit-backdrop-filter .15s linear;will-change:backdrop-filter;}';
-
-        /*
-         * ADAPTIVE BACKGROUND CROPPING
-         */
+        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:1!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;-webkit-backdrop-filter:blur(var(--mi-scroll-blur,0px));backdrop-filter:blur(var(--mi-scroll-blur,0px));}';
 
         css += '@media (max-aspect-ratio:3/5){.mi-fixed-background__image{object-position:center 30%!important;transform-origin:center 35%;}}';
-
         css += '@media (min-aspect-ratio:3/5) and (max-aspect-ratio:4/5){.mi-fixed-background__image{object-position:center 38%!important;}}';
-
         css += '@media (min-aspect-ratio:4/5) and (max-aspect-ratio:1/1){.mi-fixed-background__image{object-position:center 42%!important;}}';
-
         css += '@media (min-aspect-ratio:1/1){.mi-fixed-background__image{object-position:center center!important;}}';
-
         css += '@media (min-width:430px) and (max-width:600px){.mi-fixed-background__image{object-position:center 40%!important;}}';
 
-        /*
-         * CARD BASE
-         */
+        css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);}';
 
-        css += '.full-start-new{position:relative!important;z-index:1!important;isolation:isolate;background:transparent!important;--mi-parallax-y:0px;}';
-
+        css += '.full-start-new{position:relative!important;z-index:1!important;isolation:isolate;background:transparent!important;}';
         css += '.full-start-new .full-start__reactions,.full-start-new [class*="reactions"]{display:none!important;}';
-
-        css += '.full-start-new .mi340-header-meta-hidden{display:none!important;}';
-
+        css += '.full-start-new .mi330-header-meta-hidden{display:none!important;}';
         css += '.full-start-new .full-start__age,.full-start-new .full-start-new__age,.full-start-new [class*="age"],.full-start-new [class*="pg"]{display:none!important;}';
-
         css += '.full-start-new .full-start-new__status,.full-start-new .full-start__status,.full-start-new .full-start-new__details,.full-start-new .full-start__info{display:none!important;}';
-
         css += '.full-start-new .full-start-new__poster{position:relative!important;height:62vh!important;height:62dvh!important;min-height:370px;overflow:hidden!important;background:transparent!important;z-index:1!important;}';
-
         css += '.full-start-new .full-start-new__poster img{opacity:0!important;visibility:hidden!important;}';
-
         css += '.full-start-new .full-start-new__poster:after{display:none!important;}';
-
-        css += '.full-start-new .full-start-new__right{position:relative!important;z-index:3!important;display:flex!important;flex-direction:column!important;align-items:center!important;gap:' + gap + '!important;padding:0 14px!important;margin-top:-168px!important;background:transparent!important;transform:translate3d(0,var(--mi-parallax-y,0px),0);transition:transform .12s linear;will-change:transform;}';
-
-        /*
-         * STUDIO LOGO
-         */
+        css += '.full-start-new .full-start-new__right{position:relative!important;z-index:3!important;display:flex!important;flex-direction:column!important;align-items:center!important;gap:' + gap + '!important;padding:0 14px!important;margin-top:-168px!important;background:transparent!important;}';
 
         css += '.full-start-new .studio-header-brand{' + enter + 'animation-delay:.04s;order:1;width:100%;display:flex;justify-content:center;align-items:center;margin:0 0 2px!important;min-height:24px;}';
-
         css += '.full-start-new .studio-header-brand img{display:block;height:auto!important;width:auto!important;max-height:23px!important;max-width:145px!important;object-fit:contain!important;opacity:.96;filter:drop-shadow(0 2px 7px rgba(0,0,0,.95)) drop-shadow(0 0 3px rgba(255,255,255,.12));}';
-
         css += '.full-start-new .studio-header-brand img.is-dark-logo{filter:brightness(0) invert(1) drop-shadow(0 2px 7px rgba(0,0,0,.9))!important;}';
 
-        /*
-         * DYNAMIC TITLE LOGO
-         */
-
-        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;}';
-
-        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;margin:0 auto!important;transition:all .35s ease;' +
-            (logoLighting
-                ? 'filter:drop-shadow(0 5px 18px rgba(0,0,0,.98)) drop-shadow(0 0 9px rgba(255,255,255,.16)) drop-shadow(0 0 24px rgba(255,255,255,.09))!important;'
-                : 'filter:drop-shadow(0 5px 18px rgba(0,0,0,.95))!important;') +
-            '}';
-
-        /*
-         * WIDE LOGO
-         */
+        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.08s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .25s ease,min-height .25s ease;}';
+        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0 auto!important;transition:all .25s ease;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-wide{min-height:76px;margin-top:7px!important;margin-bottom:1px!important;}';
-
         css += '.full-start-new .full-start-new__title.mi-logo-wide img{max-width:94vw!important;max-height:' + logoHeight + 'px!important;}';
 
-        /*
-         * TALL LOGO
-         */
-
         css += '.full-start-new .full-start-new__title.mi-logo-tall{min-height:105px;margin-top:-8px!important;margin-bottom:0!important;}';
-
         css += '.full-start-new .full-start-new__title.mi-logo-tall img{max-height:calc(' + logoHeight + 'px * 1.18)!important;max-width:68vw!important;}';
-
-        /*
-         * STANDARD LOGO
-         */
 
         css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
 
-        /*
-         * FALLBACK TITLE
-         */
+        css += '.full-start-new .mi-title-fallback{display:block;width:100%;font-size:27px!important;line-height:1.13!important;font-weight:800!important;letter-spacing:.015em;text-align:center!important;text-transform:uppercase!important;color:#fff!important;text-shadow:0 3px 15px rgba(0,0,0,.95),0 1px 3px rgba(0,0,0,.9);padding:5px 8px;box-sizing:border-box;overflow-wrap:anywhere;}';
 
-        css += '.full-start-new .mi-title-fallback{display:block;width:100%;font-size:27px!important;line-height:1.13!important;font-weight:800!important;letter-spacing:.015em;text-align:center!important;text-transform:uppercase!important;color:#fff!important;text-shadow:0 3px 15px rgba(0,0,0,.98),0 1px 3px rgba(0,0,0,.9);padding:5px 8px;box-sizing:border-box;overflow-wrap:anywhere;}';
+        css += '.full-start-new .full-start-new__tagline{' + enter + 'animation-delay:.12s;order:3;display:' + (showTagline ? 'block' : 'none') + '!important;max-width:90%;margin:1px 0 2px!important;text-align:center!important;font-family:Georgia,serif!important;font-size:.91em!important;line-height:1.5!important;font-style:italic!important;font-weight:400!important;letter-spacing:.025em;color:rgba(255,255,255,.82)!important;text-shadow:0 2px 12px rgba(0,0,0,.95);}';
 
-        /*
-         * TAGLINE
-         */
-
-        css += '.full-start-new .full-start-new__tagline{' + enter + 'animation-delay:.17s;order:3;display:' + (showTagline ? 'block' : 'none') + '!important;max-width:90%;margin:1px 0 2px!important;text-align:center!important;font-family:Georgia,serif!important;font-size:.91em!important;line-height:1.5!important;font-style:italic!important;font-weight:400!important;letter-spacing:.025em;color:rgba(255,255,255,.86)!important;text-shadow:0 2px 12px rgba(0,0,0,.98);}';
-
-        /*
-         * PREMIUM METADATA
-         */
-
-        css += '.full-start-new .plugin-meta-row{' + enter + 'animation-delay:.23s;order:4;width:100%;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px 9px;margin:7px 0 0!important;padding:5px 0;box-sizing:border-box;background:transparent!important;border:none!important;box-shadow:none!important;font-family:Inter,-apple-system,system-ui,sans-serif;font-size:calc(' + ratingSize + ' * 2.25);line-height:1.5;color:rgba(255,255,255,.96);text-shadow:0 1px 6px rgba(0,0,0,.95);}';
-
-        css += '.full-start-new .plugin-meta-row .info-text-item{font-size:.88em;font-weight:550;text-align:center;letter-spacing:.025em;opacity:.96;padding:3px 7px;border-radius:5px;background:rgba(255,255,255,.055);text-shadow:0 1px 5px rgba(0,0,0,.9);}';
-
-        css += '.full-start-new .plugin-meta-row .meta-year{font-weight:750;letter-spacing:.04em;background:rgba(255,255,255,.13);color:#fff;}';
-
-        css += '.full-start-new .plugin-meta-row .meta-country{opacity:.88;}';
-
-        css += '.full-start-new .plugin-meta-row .meta-runtime{opacity:.92;}';
-
-        css += '.full-start-new .plugin-meta-row .meta-genres{background:rgba(255,255,255,.085);}';
-
-        css += '.full-start-new .plugin-meta-row .info-separator{display:inline-block;width:1px;height:11px;background:rgba(255,255,255,.35);margin:0 1px;font-size:0;}';
-
+        css += '.full-start-new .plugin-meta-row{' + enter + 'animation-delay:.16s;order:4;width:100%;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px 9px;margin:4px 0 0!important;padding:3px 0;box-sizing:border-box;background:transparent!important;border:none!important;box-shadow:none!important;font-family:Inter,-apple-system,system-ui,sans-serif;font-size:calc(' + ratingSize + ' * 2.25);line-height:1.5;color:rgba(255,255,255,.94);text-shadow:0 1px 6px rgba(0,0,0,.95);}';
+        css += '.full-start-new .plugin-meta-row .info-text-item{font-size:.88em;font-weight:500;text-align:center;letter-spacing:.025em;opacity:.96;}';
+        css += '.full-start-new .plugin-meta-row .info-separator{display:inline-block;width:1px;height:11px;background:rgba(255,255,255,.42);margin:0 1px;font-size:0;}';
         css += '.full-start-new .plugin-meta-row .full-start__rates{display:inline-flex!important;align-items:center;justify-content:center;gap:9px;margin:0!important;padding:0!important;background:none!important;}';
+        css += '.full-start-new .plugin-meta-row .rate--tmdb,.full-start-new .plugin-meta-row .rate--imdb,.full-start-new .plugin-meta-row .rate--kp{display:inline-flex!important;align-items:center;margin:0!important;padding:0!important;font-size:.9em!important;white-space:nowrap!important;}';
 
-        css += '.full-start-new .plugin-meta-row .rate--tmdb,.full-start-new .plugin-meta-row .rate--imdb,.full-start-new .plugin-meta-row .rate--kp{display:inline-flex!important;align-items:center;margin:0!important;padding:3px 7px!important;font-size:.9em!important;white-space:nowrap!important;border-radius:5px;background:rgba(255,255,255,.09)!important;}';
-
-        /*
-         * BUTTONS
-         *
-         * Оформлення кнопок збережене
-         * з версії 3.3.1 без змін.
-         */
-
-        css += '.full-start-new .full-start-new__buttons{' + enter + 'animation-delay:.31s;order:6;display:flex!important;justify-content:space-around!important;align-items:center!important;gap:7px;width:100%!important;padding:3px 0 0!important;box-sizing:border-box!important;margin:7px 0 0!important;background:transparent!important;border:none!important;box-shadow:none!important;}';
-
-        css += '.full-start-new .full-start__button{position:relative;overflow:hidden;background:transparent!important;border:1px solid transparent!important;border-radius:12px!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;flex:1 1 0!important;min-width:0!important;min-height:54px;padding:8px 2px!important;transition:transform .22s ease,opacity .22s ease;opacity:.9;}';
-
+        css += '.full-start-new .full-start-new__buttons{' + enter + 'animation-delay:.2s;order:6;display:flex!important;justify-content:space-around!important;align-items:center!important;gap:7px;width:100%!important;padding:3px 0 0!important;box-sizing:border-box!important;margin:7px 0 0!important;background:transparent!important;border:none!important;box-shadow:none!important;}';
+        css += '.full-start-new .full-start__button{position:relative;overflow:hidden;background:transparent!important;border:1px solid transparent!important;border-radius:12px!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;flex:1 1 0!important;min-width:0!important;min-height:54px;padding:8px 2px!important;transition:transform .2s ease,opacity .2s ease;opacity:.9;}';
         css += '.full-start-new .full-start__button:before{display:none!important;content:none!important;}';
-
         css += '.full-start-new .full-start__button:active{transform:scale(.94);background:rgba(255,255,255,.075)!important;opacity:1;}';
-
         css += '.full-start-new .full-start__button svg,.full-start-new .full-start__button img{position:relative;z-index:1;width:22px!important;height:22px!important;margin:0 0 5px!important;fill:#fff!important;filter:drop-shadow(0 2px 5px rgba(0,0,0,.65));}';
-
         css += '.full-start-new .full-start__button span{position:relative;z-index:1;font-size:8px!important;line-height:1.2!important;text-transform:uppercase!important;opacity:.8!important;font-weight:650;letter-spacing:.065em;text-shadow:0 1px 5px rgba(0,0,0,.8);}';
 
-        /*
-         * THEME: NETFLIX
-         */
-
+        /* NETFLIX */
         css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__right{gap:6px!important;margin-top:-145px!important;padding-left:18px!important;padding-right:18px!important;}';
-
         css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__title{min-height:58px;margin-top:0!important;}';
-
         css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__title img{max-width:84vw!important;max-height:' + Math.min(parseInt(logoHeight, 10) || 125, 145) + 'px!important;}';
-
         css += '.full-start-new[data-mi-theme="netflix"] .plugin-meta-row{margin-top:7px!important;gap:6px 8px;font-size:calc(' + ratingSize + ' * 2.35);}';
-
         css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__buttons{margin-top:10px!important;gap:9px;}';
-
-        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button{background:rgba(255,255,255,.10)!important;border:1px solid rgba(255,255,255,.12)!important;border-radius:8px!important;backdrop-filter:blur(8px);min-height:58px;}';
-
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button{background:rgba(255,255,255,.10)!important;border:1px solid rgba(255,255,255,.12)!important;border-radius:8px!important;backdrop-filter:blur(6px);min-height:58px;}';
         css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child{background:rgba(255,255,255,.94)!important;color:#111!important;}';
-
         css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child svg{filter:none!important;fill:#111!important;}';
-
         css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child span{color:#111!important;text-shadow:none!important;opacity:1!important;}';
 
-        /*
-         * THEME: MINIMAL
-         */
-
+        /* MINIMAL */
         css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__right{gap:5px!important;margin-top:-155px!important;}';
-
         css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title{min-height:54px;}';
-
-        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title img{max-height:calc(' + logoHeight + 'px * .85)!important;filter:drop-shadow(0 3px 10px rgba(0,0,0,.8))!important;}';
-
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title img{max-height:calc(' + logoHeight + 'px * .85)!important;filter:drop-shadow(0 3px 10px rgba(0,0,0,.8));}';
         css += '.full-start-new[data-mi-theme="minimal"] .studio-header-brand img{max-height:19px!important;opacity:.82;}';
-
         css += '.full-start-new[data-mi-theme="minimal"] .plugin-meta-row{opacity:.82;font-size:calc(' + ratingSize + ' * 2.05);margin-top:2px!important;}';
-
         css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__buttons{margin-top:3px!important;}';
-
         css += '.full-start-new[data-mi-theme="minimal"] .full-start__button{min-height:48px;opacity:.78;}';
 
-        /*
-         * THEME: CLASSIC
-         */
-
+        /* CLASSIC */
         css += '.full-start-new[data-mi-theme="classic"] .full-start-new__right{gap:9px!important;margin-top:-130px!important;}';
-
         css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title{min-height:65px;}';
-
         css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title img{max-height:' + logoHeight + 'px!important;max-width:86vw!important;}';
-
         css += '.full-start-new[data-mi-theme="classic"] .full-start-new__buttons{justify-content:center!important;gap:9px!important;}';
-
         css += '.full-start-new[data-mi-theme="classic"] .full-start__button{background:rgba(0,0,0,.12)!important;border:1px solid rgba(255,255,255,.10)!important;border-radius:10px!important;}';
-
         css += '.full-start-new[data-mi-theme="classic"] .mi-fixed-background__gradient{opacity:.92;}';
 
-        /*
-         * RESPONSIVE HEIGHTS
-         */
-
         css += '@media (max-height:700px){.full-start-new .full-start-new__poster{height:56vh!important;height:56dvh!important;min-height:310px;}.full-start-new .full-start-new__right{margin-top:-145px!important;}}';
-
         css += '@media (min-height:850px) and (max-width:600px){.full-start-new .full-start-new__poster{height:65vh!important;height:65dvh!important;min-height:440px;}.full-start-new .full-start-new__right{margin-top:-180px!important;}}';
-
         css += '@media (max-width:360px){.full-start-new .full-start-new__right{padding-left:9px!important;padding-right:9px!important;}.full-start-new .full-start-new__title img{max-width:88vw!important;}.full-start-new .mi-title-fallback{font-size:23px!important;}.full-start-new .full-start__button span{font-size:7px!important;}}';
-
         css += '}';
-
-        /*
-         * REDUCED MOTION
-         */
 
         css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
 
         style.textContent = css;
-
         updateBackgroundAnimation();
     }
 
     /*
-     * INITIALIZATION
+     * INITIALIZATION & SETTINGS
      */
 
     function init() {
@@ -1752,36 +1069,19 @@
 
         Lampa.Listener.follow('activity', function () {
             checkActiveActivity();
-
-            setTimeout(function () {
-                checkActiveActivity();
-            }, 100);
+            setTimeout(checkActiveActivity, 100);
         });
 
         Lampa.Listener.follow('full', function (event) {
-            if (
-                event.type === 'destroy' ||
-                event.type === 'onBeforeDestroy'
-            ) {
+            if (event.type === 'destroy' || event.type === 'onBeforeDestroy') {
                 cleanupActiveCard(true);
                 return;
             }
 
-            if (
-                !isMobile() ||
-                (event.type !== 'complite' &&
-                 event.type !== 'complete')
-            ) return;
-
-            if (
-                !event.data ||
-                !event.data.movie ||
-                !event.object ||
-                !event.object.activity
-            ) return;
+            if (!isMobile() || (event.type !== 'complite' && event.type !== 'complete')) return;
+            if (!event.data || !event.data.movie || !event.object || !event.object.activity) return;
 
             var token = ++activeRenderToken;
-
             var movie = event.data.movie;
             var $render = event.object.activity.render();
 
@@ -1790,12 +1090,10 @@
                 return;
             }
 
-            var card = $render.find(
-                '.full-start-new'
-            ).first()[0] ||
-                ($render.hasClass('full-start-new')
-                    ? $render[0]
-                    : $render[0]);
+            currentMovie = movie;
+            currentRender = $render;
+
+            var card = $render.find('.full-start-new').first()[0] || $render[0];
 
             createFixedBackground(card);
             applyThemeToCard(card);
@@ -1804,20 +1102,11 @@
                 window.lampa_settings.blur_poster = false;
             }
 
-            renderMeta(
-                $render.find('.full-start-new__right'),
-                event
-            );
-
+            renderMeta($render.find('.full-start-new__right'), event);
             hideDuplicateHeaderMetadata($render);
-
             loadMovieDetails(movie, $render, token);
         });
     }
-
-    /*
-     * SETTINGS
-     */
 
     function setupSettings() {
         Lampa.SettingsApi.addComponent({
@@ -1827,244 +1116,113 @@
         });
 
         function add(name, type, values, label, callback) {
-            var item = settings.filter(function (x) {
-                return x.id === name;
-            })[0];
-
+            var item = settings.filter(function (x) { return x.id === name; })[0];
             if (!item) return;
 
-            var param = {
-                name: name,
-                type: type,
-                default: item.value
-            };
-
-            if (values) {
-                param.values = values;
-            }
+            var param = { name: name, type: type, default: item.value };
+            if (values) param.values = values;
 
             Lampa.SettingsApi.addParam({
                 component: 'mobile_interface',
                 param: param,
-                field: {
-                    name: label
-                },
-                onChange: callback || applyStyles
+                field: { name: label },
+                onChange: function () {
+                    syncSettings();
+                    if (callback) callback();
+                    else applyStyles();
+                }
             });
         }
 
-        add(
-            'mobile_interface_theme',
-            'select',
-            {
-                cinematic: 'Cinematic — кінематографічний',
-                netflix: 'Netflix — преміальний',
-                minimal: 'Minimal — мінімалістичний',
-                classic: 'Classic — класичний'
-            },
-            'Режим оформлення картки',
-            refreshActiveTheme
-        );
+        add('mobile_interface_theme', 'select', {
+            cinematic: 'Cinematic — кінематографічний',
+            netflix: 'Netflix — преміальний',
+            minimal: 'Minimal — мінімалістичний',
+            classic: 'Classic — класичний'
+        }, 'Режим оформлення картки', refreshActiveTheme);
 
-        add(
-            'mobile_interface_animation',
-            'trigger',
-            null,
-            'Зум-ефект фону (Ken Burns)',
-            function () {
-                applyStyles();
-                updateBackgroundAnimation();
+        add('mobile_interface_animation', 'trigger', null, 'Зум-ефект фону (Ken Burns)', function () {
+            applyStyles();
+            updateBackgroundAnimation();
+        });
+
+        add('mobile_interface_ui_anim', 'trigger', null, 'Плавна анімація появи елементів');
+
+        add('mobile_interface_ui_anim_effect', 'select', {
+            fluid: 'Apple Fluid',
+            cyber: 'Cyber Neon',
+            cinematic: 'Cinematic Depth',
+            elastic: 'Elastic Spring',
+            minimal: 'Minimal Fade'
+        }, 'Стиль анімації появи');
+
+        add('mobile_interface_slideshow', 'trigger', null, 'Автозміна фонових кадрів', restartActiveSlideshow);
+
+        add('mobile_interface_slideshow_time', 'select', {
+            '10000': '10 сек',
+            '15000': '15 сек',
+            '20000': '20 сек'
+        }, 'Інтервал зміни фону', restartActiveSlideshow);
+
+        add('mobile_interface_slideshow_quality', 'select', {
+            w500: '500 px — економна',
+            w780: '780 px — стандартна',
+            w1280: '1280 px — висока',
+            original: 'Original — максимальна'
+        }, 'Якість фонового зображення', restartActiveSlideshow);
+
+        add('mobile_interface_logo_quality', 'select', {
+            w300: '300 px — економна',
+            w500: '500 px — стандартна',
+            w780: '780 px — висока',
+            original: 'Original — максимальна'
+        }, 'Якість логотипа назви фільму', function () {
+            if (currentActiveId && detailsCache[currentActiveId] && currentMovie && currentRender) {
+                applyTitleLogo(detailsCache[currentActiveId], currentMovie, currentRender, activeRenderToken);
             }
-        );
+        });
 
-        add(
-            'mobile_interface_ui_anim',
-            'trigger',
-            null,
-            'Плавна анімація появи елементів'
-        );
+        add('mobile_interface_logo_size_v2', 'select', {
+            '125': 'Малий',
+            '150': 'Середній',
+            '180': 'Стандартний',
+            '210': 'Великий'
+        }, 'Висота логотипу тайтлу', applyStyles);
 
-        add(
-            'mobile_interface_ui_anim_effect',
-            'select',
-            {
-                fluid: 'Apple Fluid',
-                cyber: 'Cyber Neon',
-                cinematic: 'Cinematic Depth',
-                elastic: 'Elastic Spring',
-                minimal: 'Minimal Fade'
-            },
-            'Стиль анімації появи'
-        );
+        add('mobile_interface_show_tagline', 'trigger', null, 'Відображати слоган');
 
-        add(
-            'mobile_interface_slideshow',
-            'trigger',
-            null,
-            'Автозміна фонових кадрів',
-            restartActiveSlideshow
-        );
+        add('mobile_interface_blocks_gap', 'select', {
+            '8px': 'Компактний',
+            '12px': 'Стандартний',
+            '18px': 'Просторий',
+            '24px': 'Панорамний'
+        }, 'Відступи між блоками');
 
-        add(
-            'mobile_interface_slideshow_time',
-            'select',
-            {
-                '10000': '10 сек',
-                '15000': '15 сек',
-                '20000': '20 сек'
-            },
-            'Інтервал зміни фону',
-            restartActiveSlideshow
-        );
+        add('mobile_interface_ratings_size', 'select', {
+            '0.4em': 'Дрібний',
+            '0.45em': 'Звичайний',
+            '0.5em': 'Великий',
+            '0.55em': 'Дуже великий'
+        }, 'Розмір шрифту інфо-блоків');
 
-        add(
-            'mobile_interface_slideshow_quality',
-            'select',
-            {
-                w500: '500 px — економна',
-                w780: '780 px — стандартна',
-                w1280: '1280 px — висока',
-                original: 'Original — максимальна'
-            },
-            'Якість фонового зображення',
-            restartActiveSlideshow
-        );
-
-        add(
-            'mobile_interface_logo_quality',
-            'select',
-            {
-                w300: '300 px — економна',
-                w500: '500 px — стандартна',
-                w780: '780 px — висока',
-                original: 'Original — максимальна'
-            },
-            'Якість логотипа назви фільму'
-        );
-
-        add(
-            'mobile_interface_logo_size_v2',
-            'select',
-            {
-                '125': 'Малий',
-                '150': 'Середній',
-                '180': 'Стандартний',
-                '210': 'Великий'
-            },
-            'Висота логотипу тайтлу',
-            applyStyles
-        );
-
-        add(
-            'mobile_interface_show_tagline',
-            'trigger',
-            null,
-            'Відображати слоган'
-        );
-
-        add(
-            'mobile_interface_blocks_gap',
-            'select',
-            {
-                '8px': 'Компактний',
-                '12px': 'Стандартний',
-                '18px': 'Просторий',
-                '24px': 'Панорамний'
-            },
-            'Відступи між блоками'
-        );
-
-        add(
-            'mobile_interface_ratings_size',
-            'select',
-            {
-                '0.4em': 'Дрібний',
-                '0.45em': 'Звичайний',
-                '0.5em': 'Великий',
-                '0.55em': 'Дуже великий'
-            },
-            'Розмір шрифту інфо-блоків'
-        );
-
-        add(
-            'mobile_interface_studios',
-            'trigger',
-            null,
-            'Показувати логотип студії',
-            function () {
-                applyStyles();
+        add('mobile_interface_studios', 'trigger', null, 'Показувати логотип студії', function () {
+            applyStyles();
+            if (currentActiveId && detailsCache[currentActiveId] && currentMovie && currentRender) {
+                applyStudioLogo(detailsCache[currentActiveId], currentMovie, currentRender, activeRenderToken);
             }
-        );
-
-        /*
-         * NEW SETTINGS 3.4.0
-         */
-
-        add(
-            'mobile_interface_scroll_effect',
-            'trigger',
-            null,
-            'Cinematic Scroll — розмиття та затемнення',
-            function () {
-                if (backgroundElement) {
-                    updateScrollEffect();
-                }
-            }
-        );
-
-        add(
-            'mobile_interface_adaptive_darkness',
-            'trigger',
-            null,
-            'Автоматичне затемнення фону',
-            function () {
-                if (
-                    backgroundElement &&
-                    backgroundImage &&
-                    backgroundImage.src
-                ) {
-                    analyzeBackground(
-                        backgroundImage.src,
-                        activeRenderToken
-                    );
-                }
-            }
-        );
-
-        add(
-            'mobile_interface_logo_lighting',
-            'trigger',
-            null,
-            'Cinematic Light — світіння логотипа'
-        );
-
-        add(
-            'mobile_interface_parallax',
-            'trigger',
-            null,
-            'Parallax Depth — ефект глибини',
-            function () {
-                updateScrollEffect();
-            }
-        );
+        });
     }
-
-    /*
-     * START
-     */
 
     function startPlugin() {
         if (started) return;
-
         started = true;
 
+        syncSettings();
         applyStyles();
         setupSettings();
         init();
 
-        console.log(
-            '[MOB_INTERFACE] 3.4.0 Cinematic Premium Experience initialized'
-        );
+        console.log('[MOB_INTERFACE] 3.3.1 Premium Experience initialized');
     }
 
     if (window.appready) {
@@ -2076,5 +1234,4 @@
             }
         });
     }
-
 })();
