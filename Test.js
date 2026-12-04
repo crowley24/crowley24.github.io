@@ -4,13 +4,15 @@
     /*
      * MOB_INTERFACE 3.3.2
      * PREMIUM EXPERIENCE
-     * Progressive Image Loading
+     * Smooth Progressive Background Loading
+     * Flicker-Free Background Transition
      * Dynamic Logo Position
      * Adaptive Background
      * Multiple Card Themes
      * Fixed Cinematic Background
      * Scroll Blur & Darkening Overlay
      * Background & Title Logo Quality Settings
+     * Delayed Text Fallback — Logo First
      * Lampa Mobile
      */
 
@@ -51,15 +53,9 @@
         { id: 'mobile_interface_theme', value: 'cinematic' },
         { id: 'mobile_interface_slideshow', value: true },
         { id: 'mobile_interface_slideshow_time', value: '10000' },
-
-        // Фінальна якість фонового зображення
-        { id: 'mobile_interface_slideshow_quality', value: 'original' },
-
+        { id: 'mobile_interface_slideshow_quality', value: 'w1280' },
         { id: 'mobile_interface_logo_size_v2', value: '125' },
-
-        // Фінальна якість логотипа
-        { id: 'mobile_interface_logo_quality', value: 'original' },
-
+        { id: 'mobile_interface_logo_quality', value: 'w500' },
         { id: 'mobile_interface_show_tagline', value: true },
         { id: 'mobile_interface_blocks_gap', value: '8px' },
         { id: 'mobile_interface_ratings_size', value: '0.45em' },
@@ -108,7 +104,7 @@
     function getBackdropQuality() {
         return getImageQuality(
             'mobile_interface_slideshow_quality',
-            'original',
+            'w1280',
             ['w500', 'w780', 'w1280', 'original']
         );
     }
@@ -116,7 +112,7 @@
     function getTitleLogoQuality() {
         return getImageQuality(
             'mobile_interface_logo_quality',
-            'original',
+            'w500',
             ['w300', 'w500', 'w780', 'original']
         );
     }
@@ -130,14 +126,6 @@
             $render &&
             $render.length &&
             document.body.contains($render[0]);
-    }
-
-    function getTmdbImage(path, quality) {
-        if (!path) return '';
-
-        return Lampa.TMDB.image(
-            '/t/p/' + quality + path
-        );
     }
 
     /*
@@ -382,13 +370,6 @@
 
     /*
      * FIXED BACKGROUND
-     *
-     * Спочатку показуємо preview,
-     * після цього завантажуємо фінальну якість.
-     *
-     * Один requestId діє на весь ланцюжок,
-     * тому старі запити не можуть перезаписати
-     * фон нової картки.
      */
 
     function createFixedBackground(cardElement) {
@@ -437,16 +418,16 @@
         startActivityCheck();
     }
 
-    function setFixedBackground(
-        previewUrl,
-        token,
-        callback,
-        finalUrl
-    ) {
+    /*
+     * FLICKER-FREE BACKGROUND TRANSITION
+     */
+
+    function setFixedBackground(url, token, callback, finalUrl) {
         if (
-            !previewUrl ||
+            !url ||
             token !== activeRenderToken ||
             !backgroundElement ||
+            !backgroundImage ||
             !backgroundImageNext
         ) {
             if (callback) callback(false);
@@ -462,71 +443,194 @@
                 document.body.contains(backgroundElement);
         }
 
-        function displayImage(url, done) {
+        function resetNextLayer() {
+            if (!backgroundImageNext) return;
+
+            backgroundImageNext.style.setProperty(
+                'transition',
+                'none',
+                'important'
+            );
+
+            backgroundImageNext.classList.remove('visible');
+
+            void backgroundImageNext.offsetWidth;
+
+            backgroundImageNext.style.removeProperty('transition');
+        }
+
+        function loadAndDecode(img, source, done) {
+            var completed = false;
+
+            function finish(success) {
+                if (completed) return;
+
+                completed = true;
+
+                img.onload = null;
+                img.onerror = null;
+
+                done(!!success);
+            }
+
+            function decode() {
+                if (!isRequestValid()) {
+                    finish(false);
+                    return;
+                }
+
+                if (
+                    !img.naturalWidth ||
+                    !img.naturalHeight
+                ) {
+                    finish(false);
+                    return;
+                }
+
+                if (typeof img.decode === 'function') {
+                    img.decode().then(function () {
+                        if (!isRequestValid()) {
+                            finish(false);
+                            return;
+                        }
+
+                        finish(
+                            img.naturalWidth > 0 &&
+                            img.naturalHeight > 0
+                        );
+                    }).catch(function () {
+                        finish(
+                            img.complete &&
+                            img.naturalWidth > 0
+                        );
+                    });
+                } else {
+                    finish(true);
+                }
+            }
+
+            img.onload = decode;
+
+            img.onerror = function () {
+                finish(false);
+            };
+
+            img.src = source;
+
+            if (
+                img.complete &&
+                img.naturalWidth > 0
+            ) {
+                decode();
+            }
+        }
+
+        function displayImage(source, done) {
             if (!isRequestValid()) {
                 if (done) done(false);
                 return;
             }
 
-            var preload = new Image();
+            var next = backgroundImageNext;
+            var current = backgroundImage;
 
-            preload.onload = function () {
-                if (!isRequestValid()) {
+            if (!next || !current) {
+                if (done) done(false);
+                return;
+            }
+
+            resetNextLayer();
+
+            loadAndDecode(next, source, function (loaded) {
+                if (!loaded || !isRequestValid()) {
                     if (done) done(false);
                     return;
                 }
 
-                var next = backgroundImageNext;
-                var current = backgroundImage;
+                var transitionFinished = false;
+                var fallbackTimer = null;
 
-                if (!next || !current) {
-                    if (done) done(false);
-                    return;
+                function finishTransition() {
+                    if (transitionFinished) return;
+
+                    transitionFinished = true;
+
+                    next.removeEventListener(
+                        'transitionend',
+                        onTransitionEnd
+                    );
+
+                    if (fallbackTimer) {
+                        clearTimeout(fallbackTimer);
+                        fallbackTimer = null;
+                    }
+
+                    if (!isRequestValid()) return;
+
+                    current.classList.remove('visible');
+
+                    backgroundImage = next;
+                    backgroundImageNext = current;
+
+                    if (done) done(true);
                 }
 
-                next.onload = null;
-                next.onerror = null;
-                next.src = url;
+                function onTransitionEnd(event) {
+                    if (
+                        event.target !== next ||
+                        event.propertyName !== 'opacity'
+                    ) return;
 
-                restartImageAnimation(next);
-
-                next.classList.add('visible');
-                current.classList.remove('visible');
-
-                backgroundImage = next;
-                backgroundImageNext = current;
-
-                if (done) done(true);
-            };
-
-            preload.onerror = function () {
-                if (isRequestValid() && done) {
-                    done(false);
+                    finishTransition();
                 }
-            };
 
-            preload.src = url;
+                next.addEventListener(
+                    'transitionend',
+                    onTransitionEnd
+                );
+
+                requestAnimationFrame(function () {
+                    if (!isRequestValid()) {
+                        if (done) done(false);
+                        return;
+                    }
+
+                    requestAnimationFrame(function () {
+                        if (!isRequestValid()) {
+                            if (done) done(false);
+                            return;
+                        }
+
+                        next.classList.add('visible');
+
+                        fallbackTimer = setTimeout(
+                            finishTransition,
+                            1000
+                        );
+                    });
+                });
+            });
         }
 
-        displayImage(previewUrl, function (previewSuccess) {
-            if (!previewSuccess) {
+        displayImage(url, function (previewDisplayed) {
+            if (!previewDisplayed || !isRequestValid()) {
                 if (callback) callback(false);
                 return;
             }
 
-            // Повідомляємо, що швидкий фон уже показаний.
-            if (callback) callback(true);
-
-            // Якщо фінальна якість така сама — завершено.
             if (
                 !finalUrl ||
-                finalUrl === previewUrl ||
-                !isRequestValid()
-            ) return;
+                finalUrl === url
+            ) {
+                if (callback) callback(true);
+                return;
+            }
 
-            // Завантажуємо Original у фоні,
-            // не прибираючи вже видиме зображення.
-            displayImage(finalUrl);
+            displayImage(finalUrl, function (finalDisplayed) {
+                if (callback) {
+                    callback(!!finalDisplayed);
+                }
+            });
         });
     }
 
@@ -626,9 +730,10 @@
     function getBackdropUrl(item, quality) {
         if (!item || !item.file_path) return '';
 
-        return getTmdbImage(
-            item.file_path,
-            quality || getBackdropQuality()
+        return Lampa.TMDB.image(
+            '/t/p/' +
+            (quality || getBackdropQuality()) +
+            item.file_path
         );
     }
 
@@ -667,37 +772,26 @@
             var nextIndex = (slideshowIndex + 1) %
                 activeBackdrops.length;
 
-            var previewUrl = getBackdropUrl(
-                activeBackdrops[nextIndex],
-                'w780'
+            var url = getBackdropUrl(
+                activeBackdrops[nextIndex]
             );
 
-            var finalUrl = getBackdropUrl(
-                activeBackdrops[nextIndex],
-                getBackdropQuality()
-            );
-
-            if (!previewUrl) {
+            if (!url) {
                 slideshowIndex = nextIndex;
                 return;
             }
 
             slideshowLoading = true;
 
-            setFixedBackground(
-                previewUrl,
-                token,
-                function (success) {
-                    if (token !== activeRenderToken) return;
+            setFixedBackground(url, token, function (success) {
+                if (token !== activeRenderToken) return;
 
-                    slideshowLoading = false;
+                slideshowLoading = false;
 
-                    if (success) {
-                        slideshowIndex = nextIndex;
-                    }
-                },
-                finalUrl
-            );
+                if (success) {
+                    slideshowIndex = nextIndex;
+                }
+            });
 
         }, interval);
     }
@@ -713,21 +807,12 @@
         );
 
         if (activeBackdrops.length) {
-            var item = activeBackdrops[slideshowIndex];
-
-            var previewUrl = getBackdropUrl(item, 'w780');
-            var finalUrl = getBackdropUrl(
-                item,
-                getBackdropQuality()
+            var url = getBackdropUrl(
+                activeBackdrops[slideshowIndex]
             );
 
-            if (previewUrl) {
-                setFixedBackground(
-                    previewUrl,
-                    activeRenderToken,
-                    null,
-                    finalUrl
-                );
+            if (url) {
+                setFixedBackground(url, activeRenderToken);
             }
         }
     }
@@ -802,6 +887,37 @@
      * DYNAMIC TITLE LOGO
      */
 
+    /*
+     * Одразу готуємо заголовок до появи логотипа.
+     *
+     * Прибираємо початковий текст Lampa ще до запиту TMDB,
+     * щоб він не встиг короткочасно з'явитися на екрані.
+     *
+     * Текст зберігається в data-mi-title для резервного показу.
+     */
+    function prepareTitleLogo($render, movie) {
+        var $title = $render.find(
+            '.full-start-new__title'
+        ).first();
+
+        if (!$title.length) return;
+
+        var fallbackText = movie.title ||
+            movie.name ||
+            movie.original_title ||
+            movie.original_name ||
+            '';
+
+        $title.attr('data-mi-title', fallbackText);
+
+        $title
+            .removeClass(
+                'mi-logo-wide mi-logo-tall mi-logo-standard mi-title-text-mode'
+            )
+            .addClass('mi-title-loading')
+            .empty();
+    }
+
     function restoreTitleText($title, fallbackText) {
         if (!$title || !$title.length) return;
 
@@ -813,7 +929,7 @@
 
         $title
             .removeClass(
-                'mi-logo-wide mi-logo-tall mi-logo-standard mi-logo-loading'
+                'mi-logo-wide mi-logo-tall mi-logo-standard mi-title-loading'
             )
             .addClass('mi-title-text-mode')
             .empty();
@@ -841,7 +957,7 @@
         }
 
         $title.removeClass(
-            'mi-title-text-mode mi-logo-loading'
+            'mi-title-text-mode mi-title-loading'
         );
     }
 
@@ -859,6 +975,14 @@
             '';
 
         $title.attr('data-mi-title', fallbackText);
+
+        /*
+         * Поки перевіряємо логотип, текст не показуємо.
+         */
+        $title
+            .removeClass('mi-title-text-mode')
+            .addClass('mi-title-loading')
+            .empty();
 
         var logos = data.images && data.images.logos
             ? data.images.logos
@@ -891,117 +1015,101 @@
             return;
         }
 
-        var filePath = logo.file_path.replace('.svg', '.png');
-
-        var previewUrl = getTmdbImage(filePath, 'w500');
-        var finalUrl = getTmdbImage(
-            filePath,
-            getTitleLogoQuality()
+        var logoUrl = Lampa.TMDB.image(
+            '/t/p/' +
+            getTitleLogoQuality() +
+            logo.file_path.replace('.svg', '.png')
         );
 
-        function isLogoRequestValid() {
-            return isRenderValid($render, token) &&
-                $title.length &&
-                document.body.contains($title[0]);
+        /*
+         * Завантажуємо логотип окремо.
+         * Не додаємо його до DOM, поки він не готовий.
+         */
+        var image = new Image();
+        var logoFinished = false;
+
+        image.alt = fallbackText;
+
+        function finishLogo(success) {
+            if (logoFinished) return;
+
+            logoFinished = true;
+
+            if (!isRenderValid($render, token)) return;
+
+            if (
+                !success ||
+                !image.naturalWidth ||
+                !image.naturalHeight
+            ) {
+                restoreTitleText($title, fallbackText);
+                return;
+            }
+
+            /*
+             * Додаємо саме попередньо завантажене зображення.
+             * Це дозволяє уникнути повторного завантаження
+             * та короткої появи порожнього img.
+             */
+            $title
+                .empty()
+                .append(image);
+
+            detectLogoShape(image, $title);
         }
 
-        function displayLogo(url, isFinal) {
-            if (!isLogoRequestValid()) return;
+        function decodeLogo() {
+            if (!isRenderValid($render, token)) return;
 
-            var preload = new Image();
+            if (
+                !image.complete ||
+                !image.naturalWidth ||
+                !image.naturalHeight
+            ) {
+                finishLogo(false);
+                return;
+            }
 
-            preload.onload = function () {
-                if (!isLogoRequestValid()) return;
-
-                var $img;
-
-                if (isFinal) {
-                    $img = $title.find('img').first();
-
-                    if (!$img.length) return;
-
-                    // Плавна заміна preview на фінальний логотип.
-                    $img.addClass('mi-logo-updating');
-
-                    $img.attr('src', url);
-
-                    if ($img[0].complete) {
-                        $img.removeClass('mi-logo-updating');
-                        detectLogoShape($img[0], $title);
-                    } else {
-                        $img.one('load', function () {
-                            if (!isLogoRequestValid()) return;
-
-                            $(this).removeClass('mi-logo-updating');
-                            detectLogoShape(this, $title);
-                        });
-                    }
-                } else {
-                    $img = $('<img>')
-                        .attr('src', url)
-                        .attr('alt', fallbackText)
-                        .attr('loading', 'eager');
-
-                    $img.on('load', function () {
-                        if (!isLogoRequestValid()) return;
-
-                        detectLogoShape(this, $title);
-                    });
-
-                    $title
-                        .removeClass('mi-title-text-mode')
-                        .empty()
-                        .append($img)
-                        .removeClass('mi-logo-loading');
-
-                    if ($img[0].complete) {
-                        detectLogoShape($img[0], $title);
-                    }
-                }
-            };
-
-            preload.onerror = function () {
-                if (!isLogoRequestValid()) return;
-
-                if (!isFinal) {
-                    restoreTitleText($title, fallbackText);
-                }
-            };
-
-            preload.src = url;
+            if (typeof image.decode === 'function') {
+                image.decode().then(function () {
+                    finishLogo(
+                        image.naturalWidth > 0 &&
+                        image.naturalHeight > 0
+                    );
+                }).catch(function () {
+                    /*
+                     * У деяких Android WebView decode()
+                     * може відхилятися навіть для завантаженого
+                     * зображення. Перевіряємо фактичні розміри.
+                     */
+                    finishLogo(
+                        image.complete &&
+                        image.naturalWidth > 0 &&
+                        image.naturalHeight > 0
+                    );
+                });
+            } else {
+                finishLogo(true);
+            }
         }
 
-        // Перший етап: швидкий логотип w500.
-        displayLogo(previewUrl, false);
+        image.onload = decodeLogo;
 
-        // Другий етап: Original або якість із налаштувань.
-        if (finalUrl && finalUrl !== previewUrl) {
-            var finalPreload = new Image();
+        image.onerror = function () {
+            finishLogo(false);
+        };
 
-            finalPreload.onload = function () {
-                if (!isLogoRequestValid()) return;
+        image.src = logoUrl;
 
-                var $img = $title.find('img').first();
-
-                if (!$img.length) return;
-
-                $img.addClass('mi-logo-updating');
-                $img.attr('src', finalUrl);
-
-                if ($img[0].complete) {
-                    $img.removeClass('mi-logo-updating');
-                    detectLogoShape($img[0], $title);
-                } else {
-                    $img.one('load', function () {
-                        if (!isLogoRequestValid()) return;
-
-                        $(this).removeClass('mi-logo-updating');
-                        detectLogoShape(this, $title);
-                    });
-                }
-            };
-
-            finalPreload.src = finalUrl;
+        /*
+         * Якщо браузер уже має логотип у кеші,
+         * не чекаємо повторної події load.
+         */
+        if (
+            image.complete &&
+            image.naturalWidth > 0
+        ) {
+            decodeLogo();
         }
     }
 
@@ -1272,15 +1380,13 @@
 
                 backdrops = backdrops.slice(0, 15);
 
-                var firstBackdrop = backdrops[0];
-
                 var previewUrl = getBackdropUrl(
-                    firstBackdrop,
+                    backdrops[0],
                     'w780'
                 );
 
                 var finalUrl = getBackdropUrl(
-                    firstBackdrop,
+                    backdrops[0],
                     getBackdropQuality()
                 );
 
@@ -1359,8 +1465,13 @@
             },
 
             error: function () {
+                /*
+                 * Якщо TMDB не відповів,
+                 * не залишаємо заголовок порожнім.
+                 */
                 if (
                     token !== activeRenderToken ||
+                    currentActiveId !== key ||
                     !isRenderValid($render, token)
                 ) return;
 
@@ -1368,15 +1479,12 @@
                     '.full-start-new__title'
                 ).first();
 
-                if ($title.length) {
-                    restoreTitleText(
-                        $title,
-                        movie.title ||
+                if ($title.hasClass('mi-title-loading')) {
+                    restoreTitleText($title, movie.title ||
                         movie.name ||
                         movie.original_title ||
                         movie.original_name ||
-                        ''
-                    );
+                        '');
                 }
             }
         });
@@ -1501,7 +1609,11 @@
 
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .85s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity,transform;}';
+        /*
+         * BACKGROUND IMAGES
+         */
+
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .55s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
@@ -1573,33 +1685,24 @@
 
         css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;}';
 
-        css += '.full-start-new .full-start-new__title.mi-logo-loading{visibility:hidden!important;}';
-
-        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0 auto!important;opacity:1;transition:opacity .22s ease,filter .22s ease;}';
-
-        css += '.full-start-new .full-start-new__title img.mi-logo-updating{opacity:.82;}';
-
-        /*
-         * WIDE LOGO
-         */
+        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0 auto!important;transition:all .35s ease;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-wide{min-height:76px;margin-top:7px!important;margin-bottom:1px!important;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-wide img{max-width:94vw!important;max-height:' + logoHeight + 'px!important;}';
 
-        /*
-         * TALL LOGO
-         */
-
         css += '.full-start-new .full-start-new__title.mi-logo-tall{min-height:105px;margin-top:-8px!important;margin-bottom:0!important;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-tall img{max-height:calc(' + logoHeight + 'px * 1.18)!important;max-width:68vw!important;}';
 
+        css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
+
         /*
-         * STANDARD LOGO
+         * Поки логотип завантажується,
+         * заголовок невидимий, але його місце збережене.
          */
 
-        css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
+        css += '.full-start-new .full-start-new__title.mi-title-loading{visibility:hidden!important;min-height:60px!important;}';
 
         /*
          * FALLBACK TITLE
@@ -1779,6 +1882,12 @@
             createFixedBackground(card);
             applyThemeToCard(card);
 
+            /*
+             * Приховуємо початкову текстову назву
+             * до отримання даних про логотип TMDB.
+             */
+            prepareTitleLogo($render, movie);
+
             if (window.lampa_settings) {
                 window.lampa_settings.blur_poster = false;
             }
@@ -1789,51 +1898,6 @@
             );
 
             hideDuplicateHeaderMetadata($render);
-
-            // Одразу приховуємо текстову назву,
-            // щоб не було короткого миготіння перед логотипом.
-            var $title = $render.find(
-                '.full-start-new__title'
-            ).first();
-
-            if ($title.length) {
-                $title
-                    .attr(
-                        'data-mi-title',
-                        movie.title ||
-                        movie.name ||
-                        movie.original_title ||
-                        movie.original_name ||
-                        ''
-                    )
-                    .addClass('mi-logo-loading');
-            }
-
-            /*
-             * РАННЄ ЗАВАНТАЖЕННЯ ФОНУ
-             *
-             * Якщо backdrop_path уже є в об'єкті фільму,
-             * не чекаємо відповіді TMDB API.
-             */
-
-            if (movie.backdrop_path) {
-                var earlyPreview = getTmdbImage(
-                    movie.backdrop_path,
-                    'w780'
-                );
-
-                var earlyFinal = getTmdbImage(
-                    movie.backdrop_path,
-                    getBackdropQuality()
-                );
-
-                setFixedBackground(
-                    earlyPreview,
-                    token,
-                    null,
-                    earlyFinal
-                );
-            }
 
             loadMovieDetails(movie, $render, token);
         });
@@ -1965,7 +2029,7 @@
             },
             'Якість логотипа назви фільму',
             function () {
-                // Новий логотип завантажиться при наступному відкритті картки.
+                // Логотип оновиться при наступному відкритті картки.
             }
         );
 
