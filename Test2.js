@@ -1,3 +1,4 @@
+
 (function () {
     'use strict';
 
@@ -418,16 +419,16 @@
     }
 
     /*
-     * НОВИЙ МЕХАНІЗМ ЗАМІНИ ФОНУ
+     * FLICKER-FREE BACKGROUND TRANSITION
      *
-     * 1. Старе зображення залишається видимим.
-     * 2. Нове завантажується в окремий Image.
-     * 3. Після завантаження воно декодується.
-     * 4. Тільки після цього виконується crossfade.
-     * 5. Немає проміжного чорного кадру.
+     * 1. Старе зображення залишається повністю видимим.
+     * 2. Нове завантажується безпосередньо в DOM-шар.
+     * 3. Очікуємо повного декодування нового зображення.
+     * 4. Новий шар плавно з'являється поверх старого.
+     * 5. Старий шар прибирається після завершення переходу.
      *
      * finalUrl дозволяє спочатку показати w780,
-     * а потім непомітно перейти на Original.
+     * а потім перейти на Original.
      */
 
     function setFixedBackground(url, token, callback, finalUrl) {
@@ -435,6 +436,7 @@
             !url ||
             token !== activeRenderToken ||
             !backgroundElement ||
+            !backgroundImage ||
             !backgroundImageNext
         ) {
             if (callback) callback(false);
@@ -450,47 +452,107 @@
                 document.body.contains(backgroundElement);
         }
 
-        function preloadImage(source, done) {
-            var preload = new Image();
+        /*
+         * Скидання прихованого шару.
+         * Основний фон залишається незмінним.
+         */
+        function resetNextLayer() {
+            if (!backgroundImageNext) return;
 
-            preload.onload = function () {
+            backgroundImageNext.style.setProperty(
+                'transition',
+                'none',
+                'important'
+            );
+
+            backgroundImageNext.classList.remove('visible');
+
+            void backgroundImageNext.offsetWidth;
+
+            backgroundImageNext.style.removeProperty('transition');
+        }
+
+        /*
+         * Завантаження та декодування саме того DOM-зображення,
+         * яке буде показане користувачеві.
+         */
+        function loadAndDecode(img, source, done) {
+            var completed = false;
+
+            function finish(success) {
+                if (completed) return;
+
+                completed = true;
+
+                img.onload = null;
+                img.onerror = null;
+
+                done(!!success);
+            }
+
+            function decode() {
                 if (!isRequestValid()) {
-                    done(false);
+                    finish(false);
                     return;
                 }
 
-                /*
-                 * Декодування до показу зображення.
-                 * Це зменшує ризик миготіння на слабких пристроях.
-                 */
+                if (
+                    !img.naturalWidth ||
+                    !img.naturalHeight
+                ) {
+                    finish(false);
+                    return;
+                }
 
-                if (typeof preload.decode === 'function') {
-                    preload.decode().then(function () {
+                if (typeof img.decode === 'function') {
+                    img.decode().then(function () {
                         if (!isRequestValid()) {
-                            done(false);
+                            finish(false);
                             return;
                         }
 
-                        done(true);
+                        finish(
+                            img.naturalWidth > 0 &&
+                            img.naturalHeight > 0
+                        );
                     }).catch(function () {
-                        if (isRequestValid()) {
-                            done(true);
-                        } else {
-                            done(false);
-                        }
+                        /*
+                         * Сумісність зі старими Android WebView:
+                         * decode() іноді відхиляється навіть тоді,
+                         * коли зображення вже успішно завантажене.
+                         */
+                        finish(
+                            img.complete &&
+                            img.naturalWidth > 0
+                        );
                     });
                 } else {
-                    done(true);
+                    finish(true);
                 }
+            }
+
+            img.onload = decode;
+
+            img.onerror = function () {
+                finish(false);
             };
 
-            preload.onerror = function () {
-                done(false);
-            };
+            img.src = source;
 
-            preload.src = source;
+            /*
+             * Обробка зображення, яке вже є в кеші.
+             */
+            if (
+                img.complete &&
+                img.naturalWidth > 0
+            ) {
+                decode();
+            }
         }
 
+        /*
+         * Відображення вже завантаженого та декодованого зображення.
+         */
         function displayImage(source, done) {
             if (!isRequestValid()) {
                 if (done) done(false);
@@ -505,120 +567,127 @@
                 return;
             }
 
-            /*
-             * Спочатку готуємо новий шар.
-             * Поточний фон не чіпаємо.
-             */
+            resetNextLayer();
 
-            next.onload = null;
-            next.onerror = null;
-
-            next.classList.remove('visible');
-
-            /*
-             * src встановлюється тільки після preload.
-             * Тому браузер уже має готове зображення в кеші.
-             */
-
-            next.src = source;
-
-            /*
-             * Даємо браузеру застосувати opacity:0
-             * перед початком переходу.
-             */
-
-            requestAnimationFrame(function () {
-                if (!isRequestValid()) {
+            loadAndDecode(next, source, function (loaded) {
+                if (!loaded || !isRequestValid()) {
                     if (done) done(false);
                     return;
                 }
 
+                var transitionFinished = false;
+                var fallbackTimer = null;
+
+                function finishTransition() {
+                    if (transitionFinished) return;
+
+                    transitionFinished = true;
+
+                    next.removeEventListener(
+                        'transitionend',
+                        onTransitionEnd
+                    );
+
+                    if (fallbackTimer) {
+                        clearTimeout(fallbackTimer);
+                        fallbackTimer = null;
+                    }
+
+                    if (!isRequestValid()) return;
+
+                    /*
+                     * Новий шар уже повністю видимий.
+                     * Тепер можна прибрати старий.
+                     */
+                    current.classList.remove('visible');
+
+                    /*
+                     * Міняємо ролі шарів.
+                     */
+                    backgroundImage = next;
+                    backgroundImageNext = current;
+
+                    if (done) done(true);
+                }
+
+                function onTransitionEnd(event) {
+                    if (
+                        event.target !== next ||
+                        event.propertyName !== 'opacity'
+                    ) return;
+
+                    finishTransition();
+                }
+
+                next.addEventListener(
+                    'transitionend',
+                    onTransitionEnd
+                );
+
+                /*
+                 * Даємо браузеру зафіксувати початковий opacity: 0.
+                 */
                 requestAnimationFrame(function () {
                     if (!isRequestValid()) {
                         if (done) done(false);
                         return;
                     }
 
-                    /*
-                     * Новий шар з'являється,
-                     * старий залишається видимим
-                     * до завершення crossfade.
-                     */
+                    requestAnimationFrame(function () {
+                        if (!isRequestValid()) {
+                            if (done) done(false);
+                            return;
+                        }
 
-                    next.classList.add('visible');
-                    current.classList.remove('visible');
+                        /*
+                         * Поява нового шару поверх старого.
+                         * Старий шар залишається видимим.
+                         */
+                        next.classList.add('visible');
 
-                    var previousCurrent = current;
-
-                    backgroundImage = next;
-                    backgroundImageNext = previousCurrent;
-
-                    /*
-                     * Не перезапускаємо Ken Burns.
-                     * Це запобігає стрибку масштабу
-                     * під час заміни зображення.
-                     */
-
-                    if (done) {
-                        setTimeout(function () {
-                            if (isRequestValid()) {
-                                done(true);
-                            }
-                        }, 700);
-                    }
+                        /*
+                         * Резервне завершення переходу,
+                         * якщо transitionend не спрацює.
+                         */
+                        fallbackTimer = setTimeout(
+                            finishTransition,
+                            1000
+                        );
+                    });
                 });
             });
         }
 
         /*
-         * Перший етап — швидкий кадр.
+         * ЕТАП 1 — швидке прев'ю.
          */
-
-        preloadImage(url, function (success) {
-            if (!success || !isRequestValid()) {
+        displayImage(url, function (previewDisplayed) {
+            if (!previewDisplayed || !isRequestValid()) {
                 if (callback) callback(false);
                 return;
             }
 
-            displayImage(url, function (displayed) {
-                if (!displayed || !isRequestValid()) {
-                    if (callback) callback(false);
-                    return;
+            /*
+             * Якщо фінальна якість не потрібна,
+             * завершуємо операцію.
+             */
+            if (
+                !finalUrl ||
+                finalUrl === url
+            ) {
+                if (callback) callback(true);
+                return;
+            }
+
+            /*
+             * ЕТАП 2 — фінальна якість.
+             * Прев'ю залишається на екрані,
+             * поки нове зображення декодується.
+             */
+            displayImage(finalUrl, function (finalDisplayed) {
+                if (callback) {
+                    callback(!!finalDisplayed);
                 }
-
-                /*
-                 * Якщо фінальна якість не задана
-                 * або URL однаковий — завершення.
-                 */
-
-                if (
-                    !finalUrl ||
-                    finalUrl === url
-                ) {
-                    if (callback) callback(true);
-                    return;
-                }
-
-                /*
-                 * Другий етап — Original або інша
-                 * вибрана користувачем якість.
-                 *
-                 * Поточний кадр залишається на екрані
-                 * протягом усього завантаження.
-                 */
-
-                preloadImage(finalUrl, function (finalSuccess) {
-                    if (!finalSuccess || !isRequestValid()) {
-                        if (callback) callback(true);
-                        return;
-                    }
-
-                    displayImage(finalUrl, function (finalDisplayed) {
-                        if (callback) {
-                            callback(!!finalDisplayed);
-                        }
-                    });
-                });
             });
         });
     }
@@ -1272,7 +1341,6 @@
                  * Спочатку швидкий кадр w780.
                  * Потім фінальна якість із налаштувань.
                  */
-
                 var previewUrl = getBackdropUrl(
                     backdrops[0],
                     'w780'
@@ -1483,12 +1551,11 @@
         /*
          * BACKGROUND IMAGES
          *
-         * Плавність crossfade зменшена до 0.65 секунди.
-         * Обидва шари накладаються один на одного.
-         * Чорний кадр між ними не з'являється.
+         * Новий шар з'являється поверх старого.
+         * Старий фон залишається видимим до завершення переходу.
          */
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .65s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;}';
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .55s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
