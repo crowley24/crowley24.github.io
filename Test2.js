@@ -1,4 +1,3 @@
-
 (function () {
     'use strict';
 
@@ -8,6 +7,7 @@
      * Fixed Cinematic Background
      * Fixed Cinematic Scroll
      * No Zoom / No Scale
+     * Full Viewport Background Fix
      * Dynamic Logo Position
      * Adaptive Background
      * Multiple Card Themes
@@ -332,11 +332,6 @@
             'off'
         ];
 
-        /*
-         * Якщо в налаштуваннях залишилося старе значення zoom,
-         * воно автоматично перетворюється на cinematic.
-         */
-
         if (allowed.indexOf(mode) === -1) {
             mode = 'cinematic';
         }
@@ -572,10 +567,6 @@
 
     /*
      * APPLY SCROLL EFFECT
-     *
-     * ВАЖЛИВО:
-     * Scale більше не змінюється.
-     * Фонове зображення не зменшується.
      */
 
     function applyScrollEffect(eventTarget) {
@@ -603,10 +594,6 @@
         var blur = 0;
         var dark = 0;
 
-        /*
-         * Масштаб і прозорість залишаються незмінними.
-         */
-
         var scale = 1;
         var opacity = 1;
 
@@ -622,11 +609,6 @@
         if (options.mode === 'dark') {
             dark = amount * 0.65;
         }
-
-        /*
-         * Fade залишений як сумісний режим,
-         * але більше не зменшує прозорість зображення.
-         */
 
         if (options.mode === 'fade') {
             blur = amount * 5;
@@ -1694,20 +1676,22 @@
         css += '@media screen and (max-width:600px){';
 
         /*
-         * FIXED BACKGROUND
+         * FIXED BACKGROUND — FULL VIEWPORT WIDTH FIX
+         *
+         * Контейнер прив'язаний до вікна браузера.
+         * Не використовує ширину батьківського елемента.
          */
 
-        css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;--mi-scroll-blur:0px;--mi-scroll-dark:0;--mi-scroll-scale:1;--mi-scroll-opacity:1;}';
+        css += '.mi-fixed-background{position:fixed!important;top:0!important;left:0!important;right:auto!important;bottom:0!important;width:calc(100vw + env(safe-area-inset-right, 0px))!important;min-width:100vw!important;max-width:none!important;height:100vh!important;height:100dvh!important;box-sizing:border-box!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;--mi-scroll-blur:0px;--mi-scroll-dark:0;--mi-scroll-scale:1;--mi-scroll-opacity:1;}';
 
         /*
-         * ОНОВЛЕНЕ ЗОБРАЖЕННЯ:
-         * - запас по краях 15px;
-         * - без scale;
-         * - без transform;
-         * - blur змінюється окремо.
+         * BACKGROUND IMAGE
+         *
+         * Додатковий запас по краях.
+         * Без scale та transform.
          */
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:-15px!important;width:calc(100% + 30px)!important;height:calc(100% + 30px)!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1),filter .18s linear!important;filter:blur(var(--mi-scroll-blur,0px)) saturate(1.07) contrast(1.05)!important;transform:none!important;scale:1!important;will-change:opacity,filter;}';
+        css += '.mi-fixed-background__image{position:absolute!important;top:-15px!important;left:-15px!important;right:-15px!important;bottom:-15px!important;width:auto!important;height:auto!important;max-width:none!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1),filter .18s linear!important;filter:blur(var(--mi-scroll-blur,0px)) saturate(1.07) contrast(1.05)!important;transform:none!important;scale:1!important;will-change:opacity,filter;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
