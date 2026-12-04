@@ -1,10 +1,11 @@
-
 (function () {
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.3.1
+     * MOB_INTERFACE 3.3.2
      * PREMIUM EXPERIENCE
+     * Smooth Progressive Background Loading
+     * Flicker-Free Background Transition
      * Dynamic Logo Position
      * Adaptive Background
      * Multiple Card Themes
@@ -14,8 +15,8 @@
      * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V331_READY) return;
-    window.MOB_INTERFACE_V331_READY = true;
+    if (window.MOB_INTERFACE_V332_READY) return;
+    window.MOB_INTERFACE_V332_READY = true;
 
     var started = false;
 
@@ -51,15 +52,9 @@
         { id: 'mobile_interface_theme', value: 'cinematic' },
         { id: 'mobile_interface_slideshow', value: true },
         { id: 'mobile_interface_slideshow_time', value: '10000' },
-
-        // Якість фонового зображення
         { id: 'mobile_interface_slideshow_quality', value: 'w1280' },
-
         { id: 'mobile_interface_logo_size_v2', value: '125' },
-
-        // Якість логотипа назви фільму
         { id: 'mobile_interface_logo_quality', value: 'w500' },
-
         { id: 'mobile_interface_show_tagline', value: true },
         { id: 'mobile_interface_blocks_gap', value: '8px' },
         { id: 'mobile_interface_ratings_size', value: '0.45em' },
@@ -205,12 +200,6 @@
 
     /*
      * SCROLL EFFECT
-     *
-     * Розмиття та затемнення застосовуються
-     * до окремого overlay-шару.
-     *
-     * Саме фонове зображення не змінює
-     * своїх розмірів, масштабу чи позиції.
      */
 
     function getActiveCardScrollTop() {
@@ -266,20 +255,14 @@
 
             var scrollTop = getActiveCardScrollTop();
 
-            // Повна інтенсивність ефекту приблизно
-            // після 550 px прокручування.
             var progress = Math.max(
                 0,
                 Math.min(1, scrollTop / 550)
             );
 
-            // Плавне наростання ефекту.
             progress = progress * progress * (3 - 2 * progress);
 
-            // Максимальне розмиття — 7 px.
             var blur = (progress * 7).toFixed(2);
-
-            // Максимальне затемнення — 42%.
             var dark = (progress * 0.42).toFixed(3);
 
             backgroundScrollEffect.style.setProperty(
@@ -405,8 +388,6 @@
         backgroundImageNext.className =
             'mi-fixed-background__image';
 
-        // Окремий шар для ефекту прокручування.
-        // Не змінює геометрію фонового зображення.
         backgroundScrollEffect = document.createElement('div');
         backgroundScrollEffect.className =
             'mi-fixed-background__scroll-effect';
@@ -436,7 +417,20 @@
         startActivityCheck();
     }
 
-    function setFixedBackground(url, token, callback) {
+    /*
+     * НОВИЙ МЕХАНІЗМ ЗАМІНИ ФОНУ
+     *
+     * 1. Старе зображення залишається видимим.
+     * 2. Нове завантажується в окремий Image.
+     * 3. Після завантаження воно декодується.
+     * 4. Тільки після цього виконується crossfade.
+     * 5. Немає проміжного чорного кадру.
+     *
+     * finalUrl дозволяє спочатку показати w780,
+     * а потім непомітно перейти на Original.
+     */
+
+    function setFixedBackground(url, token, callback, finalUrl) {
         if (
             !url ||
             token !== activeRenderToken ||
@@ -448,45 +442,185 @@
         }
 
         var requestId = ++backgroundRequestId;
-        var preload = new Image();
 
-        preload.onload = function () {
-            if (
-                requestId !== backgroundRequestId ||
-                token !== activeRenderToken ||
-                !backgroundElement ||
-                !document.body.contains(backgroundElement)
-            ) {
-                if (callback) callback(false);
+        function isRequestValid() {
+            return requestId === backgroundRequestId &&
+                token === activeRenderToken &&
+                backgroundElement &&
+                document.body.contains(backgroundElement);
+        }
+
+        function preloadImage(source, done) {
+            var preload = new Image();
+
+            preload.onload = function () {
+                if (!isRequestValid()) {
+                    done(false);
+                    return;
+                }
+
+                /*
+                 * Декодування до показу зображення.
+                 * Це зменшує ризик миготіння на слабких пристроях.
+                 */
+
+                if (typeof preload.decode === 'function') {
+                    preload.decode().then(function () {
+                        if (!isRequestValid()) {
+                            done(false);
+                            return;
+                        }
+
+                        done(true);
+                    }).catch(function () {
+                        if (isRequestValid()) {
+                            done(true);
+                        } else {
+                            done(false);
+                        }
+                    });
+                } else {
+                    done(true);
+                }
+            };
+
+            preload.onerror = function () {
+                done(false);
+            };
+
+            preload.src = source;
+        }
+
+        function displayImage(source, done) {
+            if (!isRequestValid()) {
+                if (done) done(false);
                 return;
             }
 
             var next = backgroundImageNext;
             var current = backgroundImage;
 
+            if (!next || !current) {
+                if (done) done(false);
+                return;
+            }
+
+            /*
+             * Спочатку готуємо новий шар.
+             * Поточний фон не чіпаємо.
+             */
+
             next.onload = null;
             next.onerror = null;
 
-            next.src = url;
+            next.classList.remove('visible');
 
-            restartImageAnimation(next);
+            /*
+             * src встановлюється тільки після preload.
+             * Тому браузер уже має готове зображення в кеші.
+             */
 
-            next.classList.add('visible');
-            current.classList.remove('visible');
+            next.src = source;
 
-            backgroundImage = next;
-            backgroundImageNext = current;
+            /*
+             * Даємо браузеру застосувати opacity:0
+             * перед початком переходу.
+             */
 
-            if (callback) callback(true);
-        };
+            requestAnimationFrame(function () {
+                if (!isRequestValid()) {
+                    if (done) done(false);
+                    return;
+                }
 
-        preload.onerror = function () {
-            if (requestId === backgroundRequestId) {
+                requestAnimationFrame(function () {
+                    if (!isRequestValid()) {
+                        if (done) done(false);
+                        return;
+                    }
+
+                    /*
+                     * Новий шар з'являється,
+                     * старий залишається видимим
+                     * до завершення crossfade.
+                     */
+
+                    next.classList.add('visible');
+                    current.classList.remove('visible');
+
+                    var previousCurrent = current;
+
+                    backgroundImage = next;
+                    backgroundImageNext = previousCurrent;
+
+                    /*
+                     * Не перезапускаємо Ken Burns.
+                     * Це запобігає стрибку масштабу
+                     * під час заміни зображення.
+                     */
+
+                    if (done) {
+                        setTimeout(function () {
+                            if (isRequestValid()) {
+                                done(true);
+                            }
+                        }, 700);
+                    }
+                });
+            });
+        }
+
+        /*
+         * Перший етап — швидкий кадр.
+         */
+
+        preloadImage(url, function (success) {
+            if (!success || !isRequestValid()) {
                 if (callback) callback(false);
+                return;
             }
-        };
 
-        preload.src = url;
+            displayImage(url, function (displayed) {
+                if (!displayed || !isRequestValid()) {
+                    if (callback) callback(false);
+                    return;
+                }
+
+                /*
+                 * Якщо фінальна якість не задана
+                 * або URL однаковий — завершення.
+                 */
+
+                if (
+                    !finalUrl ||
+                    finalUrl === url
+                ) {
+                    if (callback) callback(true);
+                    return;
+                }
+
+                /*
+                 * Другий етап — Original або інша
+                 * вибрана користувачем якість.
+                 *
+                 * Поточний кадр залишається на екрані
+                 * протягом усього завантаження.
+                 */
+
+                preloadImage(finalUrl, function (finalSuccess) {
+                    if (!finalSuccess || !isRequestValid()) {
+                        if (callback) callback(true);
+                        return;
+                    }
+
+                    displayImage(finalUrl, function (finalDisplayed) {
+                        if (callback) {
+                            callback(!!finalDisplayed);
+                        }
+                    });
+                });
+            });
+        });
     }
 
     /*
@@ -582,12 +716,12 @@
      * SLIDESHOW
      */
 
-    function getBackdropUrl(item) {
+    function getBackdropUrl(item, quality) {
         if (!item || !item.file_path) return '';
 
         return Lampa.TMDB.image(
             '/t/p/' +
-            getBackdropQuality() +
+            (quality || getBackdropQuality()) +
             item.file_path
         );
     }
@@ -661,9 +795,10 @@
             activeRenderToken
         );
 
-        // Одразу оновлюємо фон після зміни якості.
         if (activeBackdrops.length) {
-            var url = getBackdropUrl(activeBackdrops[slideshowIndex]);
+            var url = getBackdropUrl(
+                activeBackdrops[slideshowIndex]
+            );
 
             if (url) {
                 setFixedBackground(url, activeRenderToken);
@@ -1133,9 +1268,26 @@
 
                 backdrops = backdrops.slice(0, 15);
 
+                /*
+                 * Спочатку швидкий кадр w780.
+                 * Потім фінальна якість із налаштувань.
+                 */
+
+                var previewUrl = getBackdropUrl(
+                    backdrops[0],
+                    'w780'
+                );
+
+                var finalUrl = getBackdropUrl(
+                    backdrops[0],
+                    getBackdropQuality()
+                );
+
                 setFixedBackground(
-                    getBackdropUrl(backdrops[0]),
-                    token
+                    previewUrl,
+                    token,
+                    null,
+                    finalUrl
                 );
 
                 startPosterSlideshow(backdrops, token);
@@ -1329,19 +1481,14 @@
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
 
         /*
-         * ФОНОВІ ЗОБРАЖЕННЯ
+         * BACKGROUND IMAGES
          *
-         * Геометрія залишена оригінальною:
-         * inset:0
-         * width:100%
-         * height:100%
-         * object-fit:cover
-         *
-         * Тут немає додаткового blur,
-         * збільшення розмірів або зміщення.
+         * Плавність crossfade зменшена до 0.65 секунди.
+         * Обидва шари накладаються один на одного.
+         * Чорний кадр між ними не з'являється.
          */
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity,transform;}';
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .65s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
@@ -1349,12 +1496,6 @@
 
         /*
          * SCROLL EFFECT OVERLAY
-         *
-         * Розташований над зображеннями,
-         * але під основним градієнтом.
-         *
-         * Backdrop-filter розмиває саме те,
-         * що знаходиться позаду overlay.
          */
 
         css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:1!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;-webkit-backdrop-filter:blur(var(--mi-scroll-blur,0px));backdrop-filter:blur(var(--mi-scroll-blur,0px));}';
@@ -1421,25 +1562,13 @@
 
         css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0 auto!important;transition:all .35s ease;}';
 
-        /*
-         * WIDE LOGO: LOWER POSITION
-         */
-
         css += '.full-start-new .full-start-new__title.mi-logo-wide{min-height:76px;margin-top:7px!important;margin-bottom:1px!important;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-wide img{max-width:94vw!important;max-height:' + logoHeight + 'px!important;}';
 
-        /*
-         * TALL LOGO: MORE SPACE, SMALLER HEIGHT
-         */
-
         css += '.full-start-new .full-start-new__title.mi-logo-tall{min-height:105px;margin-top:-8px!important;margin-bottom:0!important;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-tall img{max-height:calc(' + logoHeight + 'px * 1.18)!important;max-width:68vw!important;}';
-
-        /*
-         * STANDARD LOGO
-         */
 
         css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
 
@@ -1738,8 +1867,6 @@
             restartActiveSlideshow
         );
 
-        // ВИБІР ЯКОСТІ ФОНУ
-
         add(
             'mobile_interface_slideshow_quality',
             'select',
@@ -1752,8 +1879,6 @@
             'Якість фонового зображення',
             restartActiveSlideshow
         );
-
-        // ВИБІР ЯКОСТІ ЛОГОТИПА
 
         add(
             'mobile_interface_logo_quality',
@@ -1839,7 +1964,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.3.1 Premium Experience initialized'
+            '[MOB_INTERFACE] 3.3.2 Premium Experience initialized'
         );
     }
 
