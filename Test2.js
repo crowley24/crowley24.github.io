@@ -1,10 +1,9 @@
-
 (function () {
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.3.2
-     * PREMIUM EXPERIENCE
+     * MOB_INTERFACE 3.3.3
+     * 3D PREMIUM EXPERIENCE
      * Smooth Progressive Background Loading
      * Flicker-Free Background Transition
      * Dynamic Logo Position
@@ -13,11 +12,15 @@
      * Fixed Cinematic Background
      * Scroll Blur & Darkening Overlay
      * Background & Title Logo Quality Settings
+     * Delayed Text Fallback — Logo First
+     * Soft Logo Glow
+     * Subtle 3D Depth
+     * Cinematic Logo Reveal
      * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V332_READY) return;
-    window.MOB_INTERFACE_V332_READY = true;
+    if (window.MOB_INTERFACE_V333_READY) return;
+    window.MOB_INTERFACE_V333_READY = true;
 
     var started = false;
 
@@ -420,15 +423,6 @@
 
     /*
      * FLICKER-FREE BACKGROUND TRANSITION
-     *
-     * 1. Старе зображення залишається повністю видимим.
-     * 2. Нове завантажується безпосередньо в DOM-шар.
-     * 3. Очікуємо повного декодування нового зображення.
-     * 4. Новий шар плавно з'являється поверх старого.
-     * 5. Старий шар прибирається після завершення переходу.
-     *
-     * finalUrl дозволяє спочатку показати w780,
-     * а потім перейти на Original.
      */
 
     function setFixedBackground(url, token, callback, finalUrl) {
@@ -452,10 +446,6 @@
                 document.body.contains(backgroundElement);
         }
 
-        /*
-         * Скидання прихованого шару.
-         * Основний фон залишається незмінним.
-         */
         function resetNextLayer() {
             if (!backgroundImageNext) return;
 
@@ -472,10 +462,6 @@
             backgroundImageNext.style.removeProperty('transition');
         }
 
-        /*
-         * Завантаження та декодування саме того DOM-зображення,
-         * яке буде показане користувачеві.
-         */
         function loadAndDecode(img, source, done) {
             var completed = false;
 
@@ -516,11 +502,6 @@
                             img.naturalHeight > 0
                         );
                     }).catch(function () {
-                        /*
-                         * Сумісність зі старими Android WebView:
-                         * decode() іноді відхиляється навіть тоді,
-                         * коли зображення вже успішно завантажене.
-                         */
                         finish(
                             img.complete &&
                             img.naturalWidth > 0
@@ -539,9 +520,6 @@
 
             img.src = source;
 
-            /*
-             * Обробка зображення, яке вже є в кеші.
-             */
             if (
                 img.complete &&
                 img.naturalWidth > 0
@@ -550,9 +528,6 @@
             }
         }
 
-        /*
-         * Відображення вже завантаженого та декодованого зображення.
-         */
         function displayImage(source, done) {
             if (!isRequestValid()) {
                 if (done) done(false);
@@ -595,15 +570,8 @@
 
                     if (!isRequestValid()) return;
 
-                    /*
-                     * Новий шар уже повністю видимий.
-                     * Тепер можна прибрати старий.
-                     */
                     current.classList.remove('visible');
 
-                    /*
-                     * Міняємо ролі шарів.
-                     */
                     backgroundImage = next;
                     backgroundImageNext = current;
 
@@ -624,9 +592,6 @@
                     onTransitionEnd
                 );
 
-                /*
-                 * Даємо браузеру зафіксувати початковий opacity: 0.
-                 */
                 requestAnimationFrame(function () {
                     if (!isRequestValid()) {
                         if (done) done(false);
@@ -639,16 +604,8 @@
                             return;
                         }
 
-                        /*
-                         * Поява нового шару поверх старого.
-                         * Старий шар залишається видимим.
-                         */
                         next.classList.add('visible');
 
-                        /*
-                         * Резервне завершення переходу,
-                         * якщо transitionend не спрацює.
-                         */
                         fallbackTimer = setTimeout(
                             finishTransition,
                             1000
@@ -658,19 +615,12 @@
             });
         }
 
-        /*
-         * ЕТАП 1 — швидке прев'ю.
-         */
         displayImage(url, function (previewDisplayed) {
             if (!previewDisplayed || !isRequestValid()) {
                 if (callback) callback(false);
                 return;
             }
 
-            /*
-             * Якщо фінальна якість не потрібна,
-             * завершуємо операцію.
-             */
             if (
                 !finalUrl ||
                 finalUrl === url
@@ -679,11 +629,6 @@
                 return;
             }
 
-            /*
-             * ЕТАП 2 — фінальна якість.
-             * Прев'ю залишається на екрані,
-             * поки нове зображення декодується.
-             */
             displayImage(finalUrl, function (finalDisplayed) {
                 if (callback) {
                     callback(!!finalDisplayed);
@@ -945,6 +890,37 @@
      * DYNAMIC TITLE LOGO
      */
 
+    /*
+     * Одразу готуємо заголовок до появи логотипа.
+     *
+     * Прибираємо початковий текст Lampa ще до запиту TMDB,
+     * щоб він не встиг короткочасно з'явитися на екрані.
+     *
+     * Текст зберігається в data-mi-title для резервного показу.
+     */
+    function prepareTitleLogo($render, movie) {
+        var $title = $render.find(
+            '.full-start-new__title'
+        ).first();
+
+        if (!$title.length) return;
+
+        var fallbackText = movie.title ||
+            movie.name ||
+            movie.original_title ||
+            movie.original_name ||
+            '';
+
+        $title.attr('data-mi-title', fallbackText);
+
+        $title
+            .removeClass(
+                'mi-logo-wide mi-logo-tall mi-logo-standard mi-title-text-mode mi-logo-ready'
+            )
+            .addClass('mi-title-loading')
+            .empty();
+    }
+
     function restoreTitleText($title, fallbackText) {
         if (!$title || !$title.length) return;
 
@@ -955,7 +931,9 @@
         }
 
         $title
-            .removeClass('mi-logo-wide mi-logo-tall mi-logo-standard')
+            .removeClass(
+                'mi-logo-wide mi-logo-tall mi-logo-standard mi-title-loading mi-logo-ready'
+            )
             .addClass('mi-title-text-mode')
             .empty();
 
@@ -981,7 +959,9 @@
             $title.addClass('mi-logo-standard');
         }
 
-        $title.removeClass('mi-title-text-mode');
+        $title.removeClass(
+            'mi-title-text-mode mi-title-loading'
+        );
     }
 
     function applyTitleLogo(data, movie, $render, token) {
@@ -998,6 +978,14 @@
             '';
 
         $title.attr('data-mi-title', fallbackText);
+
+        /*
+         * Поки перевіряємо логотип, текст не показуємо.
+         */
+        $title
+            .removeClass('mi-title-text-mode mi-logo-ready')
+            .addClass('mi-title-loading')
+            .empty();
 
         var logos = data.images && data.images.logos
             ? data.images.logos
@@ -1036,38 +1024,97 @@
             logo.file_path.replace('.svg', '.png')
         );
 
+        /*
+         * Завантажуємо логотип окремо.
+         * Не додаємо його до DOM, поки він не готовий.
+         */
         var image = new Image();
+        var logoFinished = false;
 
-        image.onload = function () {
+        image.alt = fallbackText;
+
+        function finishLogo(success) {
+            if (logoFinished) return;
+
+            logoFinished = true;
+
             if (!isRenderValid($render, token)) return;
 
-            var $img = $('<img>')
-                .attr('src', logoUrl)
-                .attr('alt', fallbackText);
-
-            $img.on('load', function () {
-                if (!isRenderValid($render, token)) return;
-
-                detectLogoShape(this, $title);
-            });
-
-            $title
-                .removeClass('mi-title-text-mode')
-                .empty()
-                .append($img);
-
-            if ($img[0].complete) {
-                detectLogoShape($img[0], $title);
+            if (
+                !success ||
+                !image.naturalWidth ||
+                !image.naturalHeight
+            ) {
+                restoreTitleText($title, fallbackText);
+                return;
             }
-        };
+
+            /*
+             * Додаємо саме попередньо завантажене зображення.
+             * Це дозволяє уникнути повторного завантаження
+             * та короткої появи порожнього img.
+             */
+            $title
+                .empty()
+                .append(image)
+                .addClass('mi-logo-ready');
+
+            detectLogoShape(image, $title);
+        }
+
+        function decodeLogo() {
+            if (!isRenderValid($render, token)) return;
+
+            if (
+                !image.complete ||
+                !image.naturalWidth ||
+                !image.naturalHeight
+            ) {
+                finishLogo(false);
+                return;
+            }
+
+            if (typeof image.decode === 'function') {
+                image.decode().then(function () {
+                    finishLogo(
+                        image.naturalWidth > 0 &&
+                        image.naturalHeight > 0
+                    );
+                }).catch(function () {
+                    /*
+                     * У деяких Android WebView decode()
+                     * може відхилятися навіть для завантаженого
+                     * зображення. Перевіряємо фактичні розміри.
+                     */
+                    finishLogo(
+                        image.complete &&
+                        image.naturalWidth > 0 &&
+                        image.naturalHeight > 0
+                    );
+                });
+            } else {
+                finishLogo(true);
+            }
+        }
+
+        image.onload = decodeLogo;
 
         image.onerror = function () {
-            if (token !== activeRenderToken) return;
-
-            restoreTitleText($title, fallbackText);
+            finishLogo(false);
         };
 
         image.src = logoUrl;
+
+        /*
+         * Якщо браузер уже має логотип у кеші,
+         * не чекаємо повторної події load.
+         */
+        if (
+            image.complete &&
+            image.naturalWidth > 0
+        ) {
+            decodeLogo();
+        }
     }
 
     /*
@@ -1337,10 +1384,6 @@
 
                 backdrops = backdrops.slice(0, 15);
 
-                /*
-                 * Спочатку швидкий кадр w780.
-                 * Потім фінальна якість із налаштувань.
-                 */
                 var previewUrl = getBackdropUrl(
                     backdrops[0],
                     'w780'
@@ -1425,7 +1468,29 @@
                 );
             },
 
-            error: function () {}
+            error: function () {
+                /*
+                 * Якщо TMDB не відповів,
+                 * не залишаємо заголовок порожнім.
+                 */
+                if (
+                    token !== activeRenderToken ||
+                    currentActiveId !== key ||
+                    !isRenderValid($render, token)
+                ) return;
+
+                var $title = $render.find(
+                    '.full-start-new__title'
+                ).first();
+
+                if ($title.hasClass('mi-title-loading')) {
+                    restoreTitleText($title, movie.title ||
+                        movie.name ||
+                        movie.original_title ||
+                        movie.original_name ||
+                        '');
+                }
+            }
         });
 
         activeDetailsRequest = request;
@@ -1541,6 +1606,18 @@
         css += '@keyframes anim_minimal{0%{opacity:0;transform:translateY(9px)}100%{opacity:1;transform:translateY(0)}}';
 
         /*
+         * 3D PREMIUM ANIMATIONS
+         *
+         * Логотип отримує коротку появу з невеликим
+         * поворотом по осі X та зміною глибини.
+         *
+         * Анімація запускається лише після того,
+         * як зображення логотипа завантажене й декодоване.
+         */
+
+        css += '@keyframes miLogoPremiumReveal{0%{opacity:0;transform:perspective(900px) translate3d(0,9px,0) translateZ(0) rotateX(5deg) scale(.985);filter:drop-shadow(0 2px 8px rgba(0,0,0,.55)) drop-shadow(0 0 2px rgba(255,255,255,.04));}100%{opacity:1;transform:perspective(900px) translate3d(0,0,18px) rotateX(0) scale(1);filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 7px rgba(255,255,255,.13));}}';
+
+        /*
          * BASE MOBILE LAYOUT
          */
 
@@ -1550,9 +1627,6 @@
 
         /*
          * BACKGROUND IMAGES
-         *
-         * Новий шар з'являється поверх старого.
-         * Старий фон залишається видимим до завершення переходу.
          */
 
         css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .55s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
@@ -1609,13 +1683,21 @@
 
         css += '.full-start-new .full-start-new__poster:after{display:none!important;}';
 
-        css += '.full-start-new .full-start-new__right{position:relative!important;z-index:3!important;display:flex!important;flex-direction:column!important;align-items:center!important;gap:' + gap + '!important;padding:0 14px!important;margin-top:-168px!important;background:transparent!important;}';
+        /*
+         * 3D DEPTH CONTAINER
+         *
+         * Перспектива створює відчуття відстані між
+         * логотипом, метаданими та кнопками.
+         * Без руху при прокручуванні.
+         */
+
+        css += '.full-start-new .full-start-new__right{position:relative!important;z-index:3!important;display:flex!important;flex-direction:column!important;align-items:center!important;gap:' + gap + '!important;padding:0 14px!important;margin-top:-168px!important;background:transparent!important;perspective:1100px;transform-style:preserve-3d;-webkit-transform-style:preserve-3d;}';
 
         /*
          * STUDIO LOGO
          */
 
-        css += '.full-start-new .studio-header-brand{' + enter + 'animation-delay:.04s;order:1;width:100%;display:flex;justify-content:center;align-items:center;margin:0 0 2px!important;min-height:24px;}';
+        css += '.full-start-new .studio-header-brand{' + enter + 'animation-delay:.04s;order:1;width:100%;display:flex;justify-content:center;align-items:center;margin:0 0 2px!important;min-height:24px;transform:translateZ(11px);backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
 
         css += '.full-start-new .studio-header-brand img{display:block;height:auto!important;width:auto!important;max-height:23px!important;max-width:145px!important;object-fit:contain!important;opacity:.96;filter:drop-shadow(0 2px 7px rgba(0,0,0,.95)) drop-shadow(0 0 3px rgba(255,255,255,.12));}';
 
@@ -1625,9 +1707,20 @@
          * DYNAMIC TITLE LOGO
          */
 
-        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;}';
+        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;transform-style:preserve-3d;-webkit-transform-style:preserve-3d;backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
 
-        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0 auto!important;transition:all .35s ease;}';
+        /*
+         * Базове м'яке світіння логотипа.
+         * Оригінальні кольори зображення не змінюються.
+         */
+
+        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 7px rgba(255,255,255,.13));margin:0 auto!important;transform:translateZ(18px);transform-origin:center center;backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
+
+        /*
+         * Коротка анімація лише для готового логотипа.
+         */
+
+        css += '.full-start-new .full-start-new__title.mi-logo-ready img{animation:miLogoPremiumReveal .72s cubic-bezier(.2,.75,.25,1) both;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-wide{min-height:76px;margin-top:7px!important;margin-bottom:1px!important;}';
 
@@ -1640,6 +1733,13 @@
         css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
 
         /*
+         * Поки логотип завантажується,
+         * заголовок невидимий, але його місце збережене.
+         */
+
+        css += '.full-start-new .full-start-new__title.mi-title-loading{visibility:hidden!important;min-height:60px!important;}';
+
+        /*
          * FALLBACK TITLE
          */
 
@@ -1649,13 +1749,13 @@
          * TAGLINE
          */
 
-        css += '.full-start-new .full-start-new__tagline{' + enter + 'animation-delay:.17s;order:3;display:' + (showTagline ? 'block' : 'none') + '!important;max-width:90%;margin:1px 0 2px!important;text-align:center!important;font-family:Georgia,serif!important;font-size:.91em!important;line-height:1.5!important;font-style:italic!important;font-weight:400!important;letter-spacing:.025em;color:rgba(255,255,255,.82)!important;text-shadow:0 2px 12px rgba(0,0,0,.95);}';
+        css += '.full-start-new .full-start-new__tagline{' + enter + 'animation-delay:.17s;order:3;display:' + (showTagline ? 'block' : 'none') + '!important;max-width:90%;margin:1px 0 2px!important;text-align:center!important;font-family:Georgia,serif!important;font-size:.91em!important;line-height:1.5!important;font-style:italic!important;font-weight:400!important;letter-spacing:.025em;color:rgba(255,255,255,.82)!important;text-shadow:0 2px 12px rgba(0,0,0,.95);transform:translateZ(7px);}';
 
         /*
          * METADATA
          */
 
-        css += '.full-start-new .plugin-meta-row{' + enter + 'animation-delay:.23s;order:4;width:100%;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px 9px;margin:4px 0 0!important;padding:3px 0;box-sizing:border-box;background:transparent!important;border:none!important;box-shadow:none!important;font-family:Inter,-apple-system,system-ui,sans-serif;font-size:calc(' + ratingSize + ' * 2.25);line-height:1.5;color:rgba(255,255,255,.94);text-shadow:0 1px 6px rgba(0,0,0,.95);}';
+        css += '.full-start-new .plugin-meta-row{' + enter + 'animation-delay:.23s;order:4;width:100%;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px 9px;margin:4px 0 0!important;padding:3px 0;box-sizing:border-box;background:transparent!important;border:none!important;box-shadow:none!important;font-family:Inter,-apple-system,system-ui,sans-serif;font-size:calc(' + ratingSize + ' * 2.25);line-height:1.5;color:rgba(255,255,255,.94);text-shadow:0 1px 6px rgba(0,0,0,.95);transform:translateZ(8px);backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
 
         css += '.full-start-new .plugin-meta-row .info-text-item{font-size:.88em;font-weight:500;text-align:center;letter-spacing:.025em;opacity:.96;}';
 
@@ -1669,7 +1769,7 @@
          * BUTTONS
          */
 
-        css += '.full-start-new .full-start-new__buttons{' + enter + 'animation-delay:.31s;order:6;display:flex!important;justify-content:space-around!important;align-items:center!important;gap:7px;width:100%!important;padding:3px 0 0!important;box-sizing:border-box!important;margin:7px 0 0!important;background:transparent!important;border:none!important;box-shadow:none!important;}';
+        css += '.full-start-new .full-start-new__buttons{' + enter + 'animation-delay:.31s;order:6;display:flex!important;justify-content:space-around!important;align-items:center!important;gap:7px;width:100%!important;padding:3px 0 0!important;box-sizing:border-box!important;margin:7px 0 0!important;background:transparent!important;border:none!important;box-shadow:none!important;transform:translateZ(4px);backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
 
         css += '.full-start-new .full-start__button{position:relative;overflow:hidden;background:transparent!important;border:1px solid transparent!important;border-radius:12px!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;flex:1 1 0!important;min-width:0!important;min-height:54px;padding:8px 2px!important;transition:transform .22s ease,opacity .22s ease;opacity:.9;}';
 
@@ -1816,6 +1916,12 @@
 
             createFixedBackground(card);
             applyThemeToCard(card);
+
+            /*
+             * Приховуємо початкову текстову назву
+             * до отримання даних про логотип TMDB.
+             */
+            prepareTitleLogo($render, movie);
 
             if (window.lampa_settings) {
                 window.lampa_settings.blur_poster = false;
@@ -2031,7 +2137,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.3.2 Premium Experience initialized'
+            '[MOB_INTERFACE] 3.3.3 3D Premium Experience initialized'
         );
     }
 
