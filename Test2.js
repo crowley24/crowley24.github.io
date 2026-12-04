@@ -3,14 +3,16 @@
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.2.3
-     * Fixed Cinematic Background
-     * Stability & Performance
+     * MOB_INTERFACE 3.3.0
+     * PREMIUM EXPERIENCE
+     * Dynamic Logo Position
+     * Adaptive Background
+     * Multiple Card Themes
      * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V323_READY) return;
-    window.MOB_INTERFACE_V323_READY = true;
+    if (window.MOB_INTERFACE_V330_READY) return;
+    window.MOB_INTERFACE_V330_READY = true;
 
     var started = false;
 
@@ -28,7 +30,6 @@
 
     var domObserver = null;
     var cleanupFrame = null;
-
     var activeDetailsRequest = null;
 
     var backgroundRequestId = 0;
@@ -41,6 +42,7 @@
         { id: 'mobile_interface_animation', value: true },
         { id: 'mobile_interface_ui_anim', value: true },
         { id: 'mobile_interface_ui_anim_effect', value: 'cinematic' },
+        { id: 'mobile_interface_theme', value: 'cinematic' },
         { id: 'mobile_interface_slideshow', value: true },
         { id: 'mobile_interface_slideshow_time', value: '10000' },
         { id: 'mobile_interface_slideshow_quality', value: 'w780' },
@@ -57,6 +59,39 @@
             Lampa.Storage.set(item.id, item.value);
         }
     });
+
+    /*
+     * HELPERS
+     */
+
+    function getTheme() {
+        var theme = Lampa.Storage.get(
+            'mobile_interface_theme',
+            'cinematic'
+        );
+
+        var allowed = [
+            'cinematic',
+            'netflix',
+            'minimal',
+            'classic'
+        ];
+
+        return allowed.indexOf(theme) !== -1
+            ? theme
+            : 'cinematic';
+    }
+
+    function isMobile() {
+        return window.innerWidth <= 600;
+    }
+
+    function isRenderValid($render, token) {
+        return token === activeRenderToken &&
+            $render &&
+            $render.length &&
+            document.body.contains($render[0]);
+    }
 
     /*
      * RESOURCE MANAGEMENT
@@ -127,6 +162,66 @@
     }
 
     /*
+     * BACKGROUND ANIMATION
+     */
+
+    function getSlideshowInterval() {
+        var interval = parseInt(
+            Lampa.Storage.get(
+                'mobile_interface_slideshow_time',
+                '10000'
+            ),
+            10
+        );
+
+        if (!interval || interval < 1000) {
+            interval = 10000;
+        }
+
+        return interval;
+    }
+
+    function updateBackgroundAnimation() {
+        if (!backgroundImage || !backgroundImageNext) return;
+
+        var enabled = !!Lampa.Storage.get(
+            'mobile_interface_animation'
+        );
+
+        var slideshowEnabled = !!Lampa.Storage.get(
+            'mobile_interface_slideshow'
+        );
+
+        var duration = slideshowEnabled
+            ? getSlideshowInterval() * 2
+            : 28000;
+
+        [backgroundImage, backgroundImageNext].forEach(function (img) {
+            img.style.setProperty(
+                '--mi-kenburns-duration',
+                duration + 'ms'
+            );
+
+            if (enabled) {
+                img.classList.add('mi-kenburns');
+            } else {
+                img.classList.remove('mi-kenburns');
+            }
+        });
+    }
+
+    function restartImageAnimation(img) {
+        if (!img) return;
+
+        img.classList.remove('mi-kenburns');
+
+        if (Lampa.Storage.get('mobile_interface_animation')) {
+            void img.offsetWidth;
+            img.classList.add('mi-kenburns');
+        }
+    }
+
+    /*
      * FIXED BACKGROUND
      */
 
@@ -156,6 +251,7 @@
 
         document.body.appendChild(backgroundElement);
 
+        updateBackgroundAnimation();
         startActivityCheck();
     }
 
@@ -184,17 +280,21 @@
                 return;
             }
 
-            backgroundImageNext.src = url;
+            var next = backgroundImageNext;
+            var current = backgroundImage;
 
-            backgroundImageNext.classList.add('visible');
-            backgroundImage.classList.remove('visible');
+            next.onload = null;
+            next.onerror = null;
 
-            var oldImage = backgroundImage;
+            next.src = url;
 
-            backgroundImage = backgroundImageNext;
-            backgroundImageNext = oldImage;
+            restartImageAnimation(next);
 
-            backgroundImageNext.classList.remove('visible');
+            next.classList.add('visible');
+            current.classList.remove('visible');
+
+            backgroundImage = next;
+            backgroundImageNext = current;
 
             if (callback) callback(true);
         };
@@ -285,7 +385,6 @@
 
             cleanupFrame = requestAnimationFrame(function () {
                 cleanupFrame = null;
-
                 checkCardPresence();
             });
         });
@@ -321,6 +420,8 @@
         activeBackdrops = items || [];
         slideshowIndex = 0;
 
+        updateBackgroundAnimation();
+
         if (
             !Lampa.Storage.get('mobile_interface_slideshow') ||
             !activeBackdrops ||
@@ -328,17 +429,7 @@
             token !== activeRenderToken
         ) return;
 
-        var interval = parseInt(
-            Lampa.Storage.get(
-                'mobile_interface_slideshow_time',
-                '10000'
-            ),
-            10
-        );
-
-        if (!interval || interval < 1000) {
-            interval = 10000;
-        }
+        var interval = getSlideshowInterval();
 
         slideshowTimer = setInterval(function () {
             if (
@@ -384,6 +475,8 @@
 
     function restartActiveSlideshow() {
         if (!activeCardElement || !backgroundElement) return;
+
+        updateBackgroundAnimation();
 
         startPosterSlideshow(
             activeBackdrops,
@@ -458,6 +551,217 @@
     }
 
     /*
+     * DYNAMIC TITLE LOGO
+     */
+
+    function restoreTitleText($title, fallbackText) {
+        if (!$title || !$title.length) return;
+
+        var text = fallbackText || '';
+
+        if (!text) {
+            text = $title.attr('data-mi-title') || '';
+        }
+
+        $title
+            .removeClass('mi-logo-wide mi-logo-tall mi-logo-standard')
+            .addClass('mi-title-text-mode')
+            .empty();
+
+        $('<span class="mi-title-fallback"></span>')
+            .text(text)
+            .appendTo($title);
+    }
+
+    function detectLogoShape(img, $title) {
+        if (!img || !img.naturalWidth || !img.naturalHeight) return;
+
+        var ratio = img.naturalWidth / img.naturalHeight;
+
+        $title.removeClass(
+            'mi-logo-wide mi-logo-tall mi-logo-standard'
+        );
+
+        if (ratio >= 2.35) {
+            $title.addClass('mi-logo-wide');
+        } else if (ratio <= 0.82) {
+            $title.addClass('mi-logo-tall');
+        } else {
+            $title.addClass('mi-logo-standard');
+        }
+
+        $title.removeClass('mi-title-text-mode');
+    }
+
+    function applyTitleLogo(data, movie, $render, token) {
+        var $title = $render.find(
+            '.full-start-new__title'
+        ).first();
+
+        if (!$title.length) return;
+
+        var fallbackText = movie.title ||
+            movie.name ||
+            movie.original_title ||
+            movie.original_name ||
+            '';
+
+        $title.attr('data-mi-title', fallbackText);
+
+        var logos = data.images && data.images.logos
+            ? data.images.logos
+            : [];
+
+        if (!logos.length) {
+            restoreTitleText($title, fallbackText);
+            return;
+        }
+
+        var language = Lampa.Storage.get('language') || 'uk';
+
+        var logo =
+            logos.filter(function (item) {
+                return item.iso_639_1 === language;
+            })[0] ||
+            logos.filter(function (item) {
+                return item.iso_639_1 === 'uk';
+            })[0] ||
+            logos.filter(function (item) {
+                return item.iso_639_1 === 'en';
+            })[0] ||
+            logos.filter(function (item) {
+                return item.iso_639_1 === null;
+            })[0] ||
+            logos[0];
+
+        if (!logo || !logo.file_path) {
+            restoreTitleText($title, fallbackText);
+            return;
+        }
+
+        var logoUrl = Lampa.TMDB.image(
+            '/t/p/' +
+            Lampa.Storage.get(
+                'mobile_interface_logo_quality',
+                'w500'
+            ) +
+            logo.file_path.replace('.svg', '.png')
+        );
+
+        var image = new Image();
+
+        image.onload = function () {
+            if (!isRenderValid($render, token)) return;
+
+            var $img = $('<img>')
+                .attr('src', logoUrl)
+                .attr('alt', fallbackText);
+
+            $img.on('load', function () {
+                if (!isRenderValid($render, token)) return;
+
+                detectLogoShape(this, $title);
+            });
+
+            $title
+                .removeClass('mi-title-text-mode')
+                .empty()
+                .append($img);
+
+            if ($img[0].complete) {
+                detectLogoShape($img[0], $title);
+            }
+        };
+
+        image.onerror = function () {
+            if (token !== activeRenderToken) return;
+
+            restoreTitleText($title, fallbackText);
+        };
+
+        image.src = logoUrl;
+    }
+
+    /*
+     * STUDIO LOGOS
+     */
+
+    function chooseStudio(data, movie) {
+        var isTv = !!(movie.name || movie.first_air_date);
+
+        var primary = isTv
+            ? (data.networks || [])
+            : (data.production_companies || []);
+
+        var secondary = isTv
+            ? (data.production_companies || [])
+            : (data.networks || []);
+
+        var candidates = primary.concat(secondary);
+
+        candidates = candidates.filter(function (item) {
+            return item && item.logo_path;
+        });
+
+        if (!candidates.length) return null;
+
+        return candidates[0];
+    }
+
+    function applyStudioLogo(data, movie, $render, token) {
+        $render.find('.studio-header-brand').remove();
+
+        if (!Lampa.Storage.get('mobile_interface_studios')) {
+            return;
+        }
+
+        var studio = chooseStudio(data, movie);
+
+        if (!studio || !studio.logo_path) return;
+
+        var studioUrl = Lampa.TMDB.image(
+            '/t/p/w200' + studio.logo_path
+        );
+
+        var $brand = $('<div class="studio-header-brand"></div>');
+
+        var $img = $('<img>')
+            .attr('src', studioUrl)
+            .attr('alt', studio.name || '')
+            .attr('loading', 'eager');
+
+        $brand.append($img);
+
+        $img.on('error', function () {
+            if (token === activeRenderToken) {
+                $brand.remove();
+            }
+        });
+
+        isImageDark(studioUrl, function (dark) {
+            if (
+                token !== activeRenderToken ||
+                !$render[0] ||
+                !document.body.contains($render[0]) ||
+                !$img[0] ||
+                !$img[0].isConnected
+            ) return;
+
+            if (dark) {
+                $img.addClass('is-dark-logo');
+            }
+        });
+
+        var $title = $render.find(
+            '.full-start-new__title'
+        ).first();
+
+        if ($title.length) {
+            $title.before($brand);
+        }
+    }
+
+    /*
      * METADATA
      */
 
@@ -500,7 +804,7 @@
             ) return;
 
             if (el.compareDocumentPosition(title) & 4) {
-                el.classList.add('mi323-header-meta-hidden');
+                el.classList.add('mi330-header-meta-hidden');
             }
         });
     }
@@ -615,103 +919,10 @@
      */
 
     function applyMovieDetailsData(data, movie, $render, token) {
-        if (
-            token !== activeRenderToken ||
-            !$render[0] ||
-            !document.body.contains($render[0])
-        ) return;
+        if (!isRenderValid($render, token)) return;
 
-        if (
-            data.images &&
-            data.images.logos &&
-            data.images.logos.length
-        ) {
-            var language = Lampa.Storage.get('language') || 'uk';
-
-            var logo = data.images.logos.filter(function (item) {
-                return item.iso_639_1 === language;
-            })[0] || data.images.logos.filter(function (item) {
-                return item.iso_639_1 === 'en';
-            })[0] || data.images.logos[0];
-
-            if (logo) {
-                var logoUrl = Lampa.TMDB.image(
-                    '/t/p/' +
-                    Lampa.Storage.get(
-                        'mobile_interface_logo_quality',
-                        'w500'
-                    ) +
-                    logo.file_path.replace('.svg', '.png')
-                );
-
-                $render.find(
-                    '.full-start-new__title'
-                ).html(
-                    $('<img>')
-                        .attr('src', logoUrl)
-                        .attr(
-                            'alt',
-                            movie.title || movie.name || ''
-                        )
-                );
-            }
-        }
-
-        if (Lampa.Storage.get('mobile_interface_studios')) {
-            $render.find('.studio-header-brand').remove();
-
-            var studio = null;
-
-            if (data.networks && data.networks.length) {
-                studio = data.networks.find(function (item) {
-                    return item.logo_path;
-                });
-            }
-
-            if (
-                !studio &&
-                data.production_companies &&
-                data.production_companies.length
-            ) {
-                studio = data.production_companies.find(function (item) {
-                    return item.logo_path;
-                });
-            }
-
-            if (studio && studio.logo_path) {
-                var studioUrl = Lampa.TMDB.image(
-                    '/t/p/w200' + studio.logo_path
-                );
-
-                var $brand = $(
-                    '<div class="studio-header-brand"><img src="' +
-                    studioUrl +
-                    '" alt=""></div>'
-                );
-
-                var $img = $brand.find('img');
-
-                $img.on('error', function () {
-                    $brand.remove();
-                });
-
-                isImageDark(studioUrl, function (dark) {
-                    if (
-                        token !== activeRenderToken ||
-                        !$render[0] ||
-                        !document.body.contains($render[0])
-                    ) return;
-
-                    if (dark) {
-                        $img.addClass('is-dark-logo');
-                    }
-                });
-
-                $render.find(
-                    '.full-start-new__title'
-                ).before($brand);
-            }
-        }
+        applyTitleLogo(data, movie, $render, token);
+        applyStudioLogo(data, movie, $render, token);
 
         if (data.images && data.images.backdrops) {
             var backdrops = data.images.backdrops.filter(
@@ -823,6 +1034,27 @@
     }
 
     /*
+     * THEME CLASS
+     */
+
+    function applyThemeToCard(card) {
+        if (!card) return;
+
+        card.setAttribute(
+            'data-mi-theme',
+            getTheme()
+        );
+    }
+
+    function refreshActiveTheme() {
+        if (activeCardElement) {
+            applyThemeToCard(activeCardElement);
+        }
+
+        applyStyles();
+    }
+
+    /*
      * STYLES
      */
 
@@ -904,33 +1136,57 @@
 
         css += '@keyframes anim_minimal{0%{opacity:0;transform:translateY(9px)}100%{opacity:1;transform:translateY(0)}}';
 
-        css += '@media screen and (max-width:480px){';
+        /*
+         * BASE MOBILE LAYOUT
+         */
+
+        css += '@media screen and (max-width:600px){';
 
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center top!important;opacity:0;transition:opacity 1.35s ease-in-out!important;filter:saturate(1.06) contrast(1.045);';
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity,transform;}';
 
-        if (posterAnim) {
-            css += 'animation:kenBurnsEffect 28s ease-in-out infinite;';
-        }
-
-        css += '}';
+        css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
         css += '.mi-fixed-background__image.visible{opacity:1!important;}';
 
-        css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.04) 0%,rgba(5,7,11,.08) 30%,rgba(5,7,11,.35) 53%,rgba(5,7,11,.82) 76%,#050608 100%);}';
+        /*
+         * ADAPTIVE BACKGROUND CROPPING
+         */
+
+        css += '.mi-fixed-background__image{object-position:center 35%!important;}';
+
+        css += '@media (max-aspect-ratio:3/5){.mi-fixed-background__image{object-position:center 30%!important;transform-origin:center 35%;}}';
+
+        css += '@media (min-aspect-ratio:3/5) and (max-aspect-ratio:4/5){.mi-fixed-background__image{object-position:center 38%!important;}}';
+
+        css += '@media (min-aspect-ratio:4/5) and (max-aspect-ratio:1/1){.mi-fixed-background__image{object-position:center 42%!important;}}';
+
+        css += '@media (min-aspect-ratio:1/1){.mi-fixed-background__image{object-position:center center!important;}}';
+
+        css += '@media (min-width:430px) and (max-width:600px){.mi-fixed-background__image{object-position:center 40%!important;}}';
+
+        /*
+         * GRADIENT
+         */
+
+        css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);}';
+
+        /*
+         * CARD BASE
+         */
 
         css += '.full-start-new{position:relative!important;z-index:1!important;isolation:isolate;background:transparent!important;}';
 
         css += '.full-start-new .full-start__reactions,.full-start-new [class*="reactions"]{display:none!important;}';
 
-        css += '.full-start-new .mi323-header-meta-hidden{display:none!important;}';
+        css += '.full-start-new .mi330-header-meta-hidden{display:none!important;}';
 
         css += '.full-start-new .full-start__age,.full-start-new .full-start-new__age,.full-start-new [class*="age"],.full-start-new [class*="pg"]{display:none!important;}';
 
         css += '.full-start-new .full-start-new__status,.full-start-new .full-start__status,.full-start-new .full-start-new__details,.full-start-new .full-start__info{display:none!important;}';
 
-        css += '.full-start-new .full-start-new__poster{position:relative!important;height:62vh!important;min-height:390px;overflow:hidden!important;background:transparent!important;z-index:1!important;}';
+        css += '.full-start-new .full-start-new__poster{position:relative!important;height:62vh!important;height:62dvh!important;min-height:370px;overflow:hidden!important;background:transparent!important;z-index:1!important;}';
 
         css += '.full-start-new .full-start-new__poster img{opacity:0!important;visibility:hidden!important;}';
 
@@ -938,27 +1194,75 @@
 
         css += '.full-start-new .full-start-new__right{position:relative!important;z-index:3!important;display:flex!important;flex-direction:column!important;align-items:center!important;gap:' + gap + '!important;padding:0 14px!important;margin-top:-168px!important;background:transparent!important;}';
 
-        css += '.full-start-new .studio-header-brand{' + enter + 'animation-delay:.04s;order:1;width:100%;display:flex;justify-content:center;align-items:center;margin:0 0 2px!important;min-height:20px;}';
+        /*
+         * STUDIO LOGO
+         */
 
-        css += '.full-start-new .studio-header-brand img{height:20px!important;width:auto;max-width:120px;object-fit:contain;opacity:.94;filter:drop-shadow(0 2px 8px rgba(0,0,0,.95));}';
+        css += '.full-start-new .studio-header-brand{' + enter + 'animation-delay:.04s;order:1;width:100%;display:flex;justify-content:center;align-items:center;margin:0 0 2px!important;min-height:24px;}';
 
-        css += '.full-start-new .studio-header-brand img.is-dark-logo{filter:brightness(0) invert(1) drop-shadow(0 2px 6px rgba(0,0,0,.8))!important;}';
+        css += '.full-start-new .studio-header-brand img{display:block;height:auto!important;width:auto!important;max-height:23px!important;max-width:145px!important;object-fit:contain!important;opacity:.96;filter:drop-shadow(0 2px 7px rgba(0,0,0,.95)) drop-shadow(0 0 3px rgba(255,255,255,.12));}';
 
-        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;}';
+        css += '.full-start-new .studio-header-brand img.is-dark-logo{filter:brightness(0) invert(1) drop-shadow(0 2px 7px rgba(0,0,0,.9))!important;}';
 
-        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0!important;}';
+        /*
+         * DYNAMIC TITLE LOGO
+         */
+
+        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;}';
+
+        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0 auto!important;transition:all .35s ease;}';
+
+        /*
+         * WIDE LOGO: LOWER POSITION
+         */
+
+        css += '.full-start-new .full-start-new__title.mi-logo-wide{min-height:76px;margin-top:7px!important;margin-bottom:1px!important;}';
+
+        css += '.full-start-new .full-start-new__title.mi-logo-wide img{max-width:94vw!important;max-height:' + logoHeight + 'px!important;}';
+
+        /*
+         * TALL LOGO: MORE SPACE, SMALLER HEIGHT
+         */
+
+        css += '.full-start-new .full-start-new__title.mi-logo-tall{min-height:105px;margin-top:-8px!important;margin-bottom:0!important;}';
+
+        css += '.full-start-new .full-start-new__title.mi-logo-tall img{max-height:calc(' + logoHeight + 'px * 1.18)!important;max-width:68vw!important;}';
+
+        /*
+         * STANDARD LOGO
+         */
+
+        css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
+
+        /*
+         * FALLBACK TITLE
+         */
+
+        css += '.full-start-new .mi-title-fallback{display:block;width:100%;font-size:27px!important;line-height:1.13!important;font-weight:800!important;letter-spacing:.015em;text-align:center!important;text-transform:uppercase!important;color:#fff!important;text-shadow:0 3px 15px rgba(0,0,0,.95),0 1px 3px rgba(0,0,0,.9);padding:5px 8px;box-sizing:border-box;overflow-wrap:anywhere;}';
+
+        /*
+         * TAGLINE
+         */
 
         css += '.full-start-new .full-start-new__tagline{' + enter + 'animation-delay:.17s;order:3;display:' + (showTagline ? 'block' : 'none') + '!important;max-width:90%;margin:1px 0 2px!important;text-align:center!important;font-family:Georgia,serif!important;font-size:.91em!important;line-height:1.5!important;font-style:italic!important;font-weight:400!important;letter-spacing:.025em;color:rgba(255,255,255,.82)!important;text-shadow:0 2px 12px rgba(0,0,0,.95);}';
 
-        css += '.full-start-new .plugin-meta-row{' + enter + 'animation-delay:.23s;order:4;width:100%;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px 9px;margin:4px 0 0!important;padding:3px 0;box-sizing:border-box;background:transparent!important;border:none!important;box-shadow:none!important;font-family:Inter,-apple-system,system-ui,sans-serif;font-size:calc(' + ratingSize + ' * 2.25);line-height:1.5;color:rgba(255,255,255,.91);text-shadow:0 1px 5px rgba(0,0,0,.9);}';
+        /*
+         * METADATA
+         */
 
-        css += '.full-start-new .plugin-meta-row .info-text-item{font-size:.88em;font-weight:500;text-align:center;letter-spacing:.025em;opacity:.94;}';
+        css += '.full-start-new .plugin-meta-row{' + enter + 'animation-delay:.23s;order:4;width:100%;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px 9px;margin:4px 0 0!important;padding:3px 0;box-sizing:border-box;background:transparent!important;border:none!important;box-shadow:none!important;font-family:Inter,-apple-system,system-ui,sans-serif;font-size:calc(' + ratingSize + ' * 2.25);line-height:1.5;color:rgba(255,255,255,.94);text-shadow:0 1px 6px rgba(0,0,0,.95);}';
 
-        css += '.full-start-new .plugin-meta-row .info-separator{display:inline-block;width:1px;height:11px;background:rgba(255,255,255,.38);margin:0 1px;font-size:0;}';
+        css += '.full-start-new .plugin-meta-row .info-text-item{font-size:.88em;font-weight:500;text-align:center;letter-spacing:.025em;opacity:.96;}';
+
+        css += '.full-start-new .plugin-meta-row .info-separator{display:inline-block;width:1px;height:11px;background:rgba(255,255,255,.42);margin:0 1px;font-size:0;}';
 
         css += '.full-start-new .plugin-meta-row .full-start__rates{display:inline-flex!important;align-items:center;justify-content:center;gap:9px;margin:0!important;padding:0!important;background:none!important;}';
 
         css += '.full-start-new .plugin-meta-row .rate--tmdb,.full-start-new .plugin-meta-row .rate--imdb,.full-start-new .plugin-meta-row .rate--kp{display:inline-flex!important;align-items:center;margin:0!important;padding:0!important;font-size:.9em!important;white-space:nowrap!important;}';
+
+        /*
+         * BUTTONS
+         */
 
         css += '.full-start-new .full-start-new__buttons{' + enter + 'animation-delay:.31s;order:6;display:flex!important;justify-content:space-around!important;align-items:center!important;gap:7px;width:100%!important;padding:3px 0 0!important;box-sizing:border-box!important;margin:7px 0 0!important;background:transparent!important;border:none!important;box-shadow:none!important;}';
 
@@ -972,11 +1276,83 @@
 
         css += '.full-start-new .full-start__button span{position:relative;z-index:1;font-size:8px!important;line-height:1.2!important;text-transform:uppercase!important;opacity:.8!important;font-weight:650;letter-spacing:.065em;text-shadow:0 1px 5px rgba(0,0,0,.8);}';
 
+        /*
+         * THEME: NETFLIX
+         */
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__right{gap:6px!important;margin-top:-145px!important;padding-left:18px!important;padding-right:18px!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__title{min-height:58px;margin-top:0!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__title img{max-width:84vw!important;max-height:' + Math.min(parseInt(logoHeight, 10) || 125, 145) + 'px!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .plugin-meta-row{margin-top:7px!important;gap:6px 8px;font-size:calc(' + ratingSize + ' * 2.35);}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__buttons{margin-top:10px!important;gap:9px;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button{background:rgba(255,255,255,.10)!important;border:1px solid rgba(255,255,255,.12)!important;border-radius:8px!important;backdrop-filter:blur(8px);min-height:58px;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child{background:rgba(255,255,255,.94)!important;color:#111!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child svg{filter:none!important;fill:#111!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child span{color:#111!important;text-shadow:none!important;opacity:1!important;}';
+
+        /*
+         * THEME: MINIMAL
+         */
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__right{gap:5px!important;margin-top:-155px!important;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title{min-height:54px;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title img{max-height:calc(' + logoHeight + 'px * .85)!important;filter:drop-shadow(0 3px 10px rgba(0,0,0,.8));}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .studio-header-brand img{max-height:19px!important;opacity:.82;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .plugin-meta-row{opacity:.82;font-size:calc(' + ratingSize + ' * 2.05);margin-top:2px!important;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__buttons{margin-top:3px!important;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start__button{min-height:48px;opacity:.78;}';
+
+        /*
+         * THEME: CLASSIC
+         */
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__right{gap:9px!important;margin-top:-130px!important;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title{min-height:65px;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title img{max-height:' + logoHeight + 'px!important;max-width:86vw!important;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__buttons{justify-content:center!important;gap:9px!important;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start__button{background:rgba(0,0,0,.12)!important;border:1px solid rgba(255,255,255,.10)!important;border-radius:10px!important;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .mi-fixed-background__gradient{opacity:.92;}';
+
+        /*
+         * RESPONSIVE HEIGHTS
+         */
+
+        css += '@media (max-height:700px){.full-start-new .full-start-new__poster{height:56vh!important;height:56dvh!important;min-height:310px;}.full-start-new .full-start-new__right{margin-top:-145px!important;}}';
+
+        css += '@media (min-height:850px) and (max-width:600px){.full-start-new .full-start-new__poster{height:65vh!important;height:65dvh!important;min-height:440px;}.full-start-new .full-start-new__right{margin-top:-180px!important;}}';
+
+        css += '@media (max-width:360px){.full-start-new .full-start-new__right{padding-left:9px!important;padding-right:9px!important;}.full-start-new .full-start-new__title img{max-width:88vw!important;}.full-start-new .mi-title-fallback{font-size:23px!important;}.full-start-new .full-start__button span{font-size:7px!important;}}';
+
         css += '}';
+
+        /*
+         * REDUCED MOTION
+         */
 
         css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
 
         style.textContent = css;
+
+        updateBackgroundAnimation();
     }
 
     /*
@@ -1004,7 +1380,7 @@
             }
 
             if (
-                window.innerWidth > 480 ||
+                !isMobile() ||
                 (event.type !== 'complite' &&
                  event.type !== 'complete')
             ) return;
@@ -1034,6 +1410,7 @@
                     : $render[0]);
 
             createFixedBackground(card);
+            applyThemeToCard(card);
 
             if (window.lampa_settings) {
                 window.lampa_settings.blur_poster = false;
@@ -1089,10 +1466,27 @@
         }
 
         add(
+            'mobile_interface_theme',
+            'select',
+            {
+                cinematic: 'Cinematic — кінематографічний',
+                netflix: 'Netflix — преміальний',
+                minimal: 'Minimal — мінімалістичний',
+                classic: 'Classic — класичний'
+            },
+            'Режим оформлення картки',
+            refreshActiveTheme
+        );
+
+        add(
             'mobile_interface_animation',
             'trigger',
             null,
-            'Зум-ефект фону (Ken Burns)'
+            'Зум-ефект фону (Ken Burns)',
+            function () {
+                applyStyles();
+                updateBackgroundAnimation();
+            }
         );
 
         add(
@@ -1144,7 +1538,8 @@
                 '180': 'Стандартний',
                 '210': 'Великий'
             },
-            'Висота логотипу тайтлу'
+            'Висота логотипу тайтлу',
+            applyStyles
         );
 
         add(
@@ -1182,7 +1577,10 @@
             'mobile_interface_studios',
             'trigger',
             null,
-            'Показувати логотип студії'
+            'Показувати логотип студії',
+            function () {
+                applyStyles();
+            }
         );
     }
 
@@ -1200,7 +1598,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.2.3 Stability & Performance initialized'
+            '[MOB_INTERFACE] 3.3.0 Premium Experience initialized'
         );
     }
 
