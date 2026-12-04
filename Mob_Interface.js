@@ -1,71 +1,681 @@
+
 (function () {
     'use strict';
 
     /*
-     * @name MOB_INTERFACE
-     * @version 3.1.2
-     * @author Crowley24
-     * @description Minimal Cinematic Premium Mobile Interface
-     * @platforms Lampa | Mobile
-     *
-     * 3.1.2 CHANGES:
-     * - Removed duplicate year/country above movie logo
-     * - Preserved year/country in metadata row
-     * - Minimal transparent metadata design
-     * - Removed metadata glass panel, background and border
-     * - Thin elegant metadata separators
-     * - Minimal transparent buttons
-     * - Removed button backgrounds, borders and heavy shadows
-     * - Subtle button press animation
-     * - Improved logo shadows and glow
-     * - Refined tagline typography
-     * - Improved poster gradients
-     * - Improved animations
-     * - Age rating completely hidden
-     * - No custom badges or custom ratings
-     * - Native Lampa ratings preserved
-     * - TMDB cache and async request protection
-     * - Safe slideshow timer management
+     * MOB_INTERFACE 3.3.1
+     * PREMIUM EXPERIENCE
+     * Dynamic Logo Position
+     * Adaptive Background
+     * Multiple Card Themes
+     * Fixed Cinematic Background
+     * Scroll Blur & Darkening Overlay
+     * Background & Title Logo Quality Settings
+     * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V312_READY) return;
-    window.MOB_INTERFACE_V312_READY = true;
+    if (window.MOB_INTERFACE_V331_READY) return;
+    window.MOB_INTERFACE_V331_READY = true;
 
-    var slideshowTimer = null;
-    var detailsCache = {};
-    var currentActiveId = null;
-    var activeRenderToken = 0;
     var started = false;
 
-    var settings_list = [
-        { id: 'mobile_interface_animation', default: true },
-        { id: 'mobile_interface_ui_anim', default: true },
-        { id: 'mobile_interface_ui_anim_effect', default: 'cinematic' },
-        { id: 'mobile_interface_slideshow', default: true },
-        { id: 'mobile_interface_slideshow_time', default: '10000' },
-        { id: 'mobile_interface_slideshow_quality', default: 'w780' },
-        { id: 'mobile_interface_logo_size_v2', default: '125' },
-        { id: 'mobile_interface_logo_quality', default: 'w500' },
-        { id: 'mobile_interface_show_tagline', default: true },
-        { id: 'mobile_interface_blocks_gap', default: '8px' },
-        { id: 'mobile_interface_ratings_size', default: '0.45em' },
-        { id: 'mobile_interface_studios', default: true }
+    var activeRenderToken = 0;
+    var currentActiveId = null;
+    var detailsCache = {};
+
+    var slideshowTimer = null;
+    var activityCheckTimer = null;
+
+    var backgroundElement = null;
+    var backgroundImage = null;
+    var backgroundImageNext = null;
+    var backgroundScrollEffect = null;
+    var activeCardElement = null;
+
+    var scrollEffectFrame = null;
+
+    var domObserver = null;
+    var cleanupFrame = null;
+    var activeDetailsRequest = null;
+
+    var backgroundRequestId = 0;
+
+    var activeBackdrops = [];
+    var slideshowIndex = 0;
+    var slideshowLoading = false;
+
+    var settings = [
+        { id: 'mobile_interface_animation', value: true },
+        { id: 'mobile_interface_ui_anim', value: true },
+        { id: 'mobile_interface_ui_anim_effect', value: 'cinematic' },
+        { id: 'mobile_interface_theme', value: 'cinematic' },
+        { id: 'mobile_interface_slideshow', value: true },
+        { id: 'mobile_interface_slideshow_time', value: '10000' },
+
+        // Якість фонового зображення
+        { id: 'mobile_interface_slideshow_quality', value: 'w1280' },
+
+        { id: 'mobile_interface_logo_size_v2', value: '125' },
+
+        // Якість логотипа назви фільму
+        { id: 'mobile_interface_logo_quality', value: 'w500' },
+
+        { id: 'mobile_interface_show_tagline', value: true },
+        { id: 'mobile_interface_blocks_gap', value: '8px' },
+        { id: 'mobile_interface_ratings_size', value: '0.45em' },
+        { id: 'mobile_interface_studios', value: true }
     ];
 
-    settings_list.forEach(function (opt) {
-        if (Lampa.Storage.get(opt.id, 'unset') === 'unset') {
-            Lampa.Storage.set(opt.id, opt.default);
+    settings.forEach(function (item) {
+        if (Lampa.Storage.get(item.id, 'unset') === 'unset') {
+            Lampa.Storage.set(item.id, item.value);
         }
     });
+
+    /*
+     * HELPERS
+     */
+
+    function getTheme() {
+        var theme = Lampa.Storage.get(
+            'mobile_interface_theme',
+            'cinematic'
+        );
+
+        var allowed = [
+            'cinematic',
+            'netflix',
+            'minimal',
+            'classic'
+        ];
+
+        return allowed.indexOf(theme) !== -1
+            ? theme
+            : 'cinematic';
+    }
+
+    function getImageQuality(settingId, fallback, allowed) {
+        var quality = Lampa.Storage.get(
+            settingId,
+            fallback
+        );
+
+        return allowed.indexOf(quality) !== -1
+            ? quality
+            : fallback;
+    }
+
+    function getBackdropQuality() {
+        return getImageQuality(
+            'mobile_interface_slideshow_quality',
+            'w1280',
+            ['w500', 'w780', 'w1280', 'original']
+        );
+    }
+
+    function getTitleLogoQuality() {
+        return getImageQuality(
+            'mobile_interface_logo_quality',
+            'w500',
+            ['w300', 'w500', 'w780', 'original']
+        );
+    }
+
+    function isMobile() {
+        return window.innerWidth <= 600;
+    }
+
+    function isRenderValid($render, token) {
+        return token === activeRenderToken &&
+            $render &&
+            $render.length &&
+            document.body.contains($render[0]);
+    }
+
+    /*
+     * RESOURCE MANAGEMENT
+     */
 
     function stopSlideshow() {
         if (slideshowTimer) {
             clearInterval(slideshowTimer);
             slideshowTimer = null;
         }
+
+        slideshowLoading = false;
     }
 
-    function isImageDark(imgSrc, callback) {
+    function stopActivityCheck() {
+        if (activityCheckTimer) {
+            clearInterval(activityCheckTimer);
+            activityCheckTimer = null;
+        }
+    }
+
+    function abortDetailsRequest() {
+        if (activeDetailsRequest) {
+            try {
+                activeDetailsRequest.abort();
+            } catch (e) {}
+
+            activeDetailsRequest = null;
+        }
+    }
+
+    function invalidateBackgroundRequests() {
+        backgroundRequestId++;
+    }
+
+    function removeFixedBackground() {
+        stopSlideshow();
+        stopActivityCheck();
+        stopScrollEffect();
+
+        invalidateBackgroundRequests();
+
+        if (backgroundElement && backgroundElement.parentNode) {
+            backgroundElement.parentNode.removeChild(backgroundElement);
+        }
+
+        backgroundElement = null;
+        backgroundImage = null;
+        backgroundImageNext = null;
+        backgroundScrollEffect = null;
+        activeCardElement = null;
+
+        activeBackdrops = [];
+        slideshowIndex = 0;
+        slideshowLoading = false;
+    }
+
+    function cleanupActiveCard(invalidateToken) {
+        if (invalidateToken !== false) {
+            activeRenderToken++;
+        }
+
+        currentActiveId = null;
+
+        stopSlideshow();
+        stopActivityCheck();
+        stopScrollEffect();
+        abortDetailsRequest();
+
+        removeFixedBackground();
+    }
+
+    /*
+     * SCROLL EFFECT
+     *
+     * Розмиття та затемнення застосовуються
+     * до окремого overlay-шару.
+     *
+     * Саме фонове зображення не змінює
+     * своїх розмірів, масштабу чи позиції.
+     */
+
+    function getActiveCardScrollTop() {
+        if (!activeCardElement) return 0;
+
+        var total = window.pageYOffset ||
+            document.documentElement.scrollTop ||
+            document.body.scrollTop ||
+            0;
+
+        var node = activeCardElement.parentElement;
+
+        while (
+            node &&
+            node !== document.body &&
+            node !== document.documentElement
+        ) {
+            if (node.scrollHeight > node.clientHeight + 10) {
+                var style = window.getComputedStyle(node);
+
+                var overflow = (
+                    (style.overflowY || '') +
+                    ' ' +
+                    (style.overflow || '')
+                );
+
+                if (/auto|scroll|overlay/.test(overflow)) {
+                    total += node.scrollTop || 0;
+                }
+            }
+
+            node = node.parentElement;
+        }
+
+        return total;
+    }
+
+    function updateScrollEffect() {
+        if (
+            !backgroundElement ||
+            !backgroundScrollEffect
+        ) return;
+
+        if (scrollEffectFrame) return;
+
+        scrollEffectFrame = requestAnimationFrame(function () {
+            scrollEffectFrame = null;
+
+            if (
+                !backgroundElement ||
+                !backgroundScrollEffect
+            ) return;
+
+            var scrollTop = getActiveCardScrollTop();
+
+            // Повна інтенсивність ефекту приблизно
+            // після 550 px прокручування.
+            var progress = Math.max(
+                0,
+                Math.min(1, scrollTop / 550)
+            );
+
+            // Плавне наростання ефекту.
+            progress = progress * progress * (3 - 2 * progress);
+
+            // Максимальне розмиття — 7 px.
+            var blur = (progress * 7).toFixed(2);
+
+            // Максимальне затемнення — 42%.
+            var dark = (progress * 0.42).toFixed(3);
+
+            backgroundScrollEffect.style.setProperty(
+                '--mi-scroll-blur',
+                blur + 'px'
+            );
+
+            backgroundScrollEffect.style.setProperty(
+                '--mi-scroll-dark',
+                dark
+            );
+        });
+    }
+
+    function startScrollEffect() {
+        stopScrollEffect();
+
+        if (
+            !backgroundElement ||
+            !backgroundScrollEffect
+        ) return;
+
+        window.addEventListener(
+            'scroll',
+            updateScrollEffect,
+            true
+        );
+
+        updateScrollEffect();
+    }
+
+    function stopScrollEffect() {
+        window.removeEventListener(
+            'scroll',
+            updateScrollEffect,
+            true
+        );
+
+        if (scrollEffectFrame) {
+            cancelAnimationFrame(scrollEffectFrame);
+            scrollEffectFrame = null;
+        }
+    }
+
+    /*
+     * BACKGROUND ANIMATION
+     */
+
+    function getSlideshowInterval() {
+        var interval = parseInt(
+            Lampa.Storage.get(
+                'mobile_interface_slideshow_time',
+                '10000'
+            ),
+            10
+        );
+
+        if (!interval || interval < 1000) {
+            interval = 10000;
+        }
+
+        return interval;
+    }
+
+    function updateBackgroundAnimation() {
+        if (!backgroundImage || !backgroundImageNext) return;
+
+        var enabled = !!Lampa.Storage.get(
+            'mobile_interface_animation'
+        );
+
+        var slideshowEnabled = !!Lampa.Storage.get(
+            'mobile_interface_slideshow'
+        );
+
+        var duration = slideshowEnabled
+            ? getSlideshowInterval() * 2
+            : 28000;
+
+        [backgroundImage, backgroundImageNext].forEach(function (img) {
+            img.style.setProperty(
+                '--mi-kenburns-duration',
+                duration + 'ms'
+            );
+
+            if (enabled) {
+                img.classList.add('mi-kenburns');
+            } else {
+                img.classList.remove('mi-kenburns');
+            }
+        });
+    }
+
+    function restartImageAnimation(img) {
+        if (!img) return;
+
+        img.classList.remove('mi-kenburns');
+
+        if (Lampa.Storage.get('mobile_interface_animation')) {
+            void img.offsetWidth;
+            img.classList.add('mi-kenburns');
+        }
+    }
+
+    /*
+     * FIXED BACKGROUND
+     */
+
+    function createFixedBackground(cardElement) {
+        cleanupActiveCard(false);
+
+        activeCardElement = cardElement || null;
+
+        backgroundElement = document.createElement('div');
+        backgroundElement.className = 'mi-fixed-background';
+        backgroundElement.setAttribute('aria-hidden', 'true');
+
+        backgroundImage = document.createElement('img');
+        backgroundImage.className =
+            'mi-fixed-background__image visible';
+
+        backgroundImageNext = document.createElement('img');
+        backgroundImageNext.className =
+            'mi-fixed-background__image';
+
+        // Окремий шар для ефекту прокручування.
+        // Не змінює геометрію фонового зображення.
+        backgroundScrollEffect = document.createElement('div');
+        backgroundScrollEffect.className =
+            'mi-fixed-background__scroll-effect';
+
+        backgroundScrollEffect.style.setProperty(
+            '--mi-scroll-blur',
+            '0px'
+        );
+
+        backgroundScrollEffect.style.setProperty(
+            '--mi-scroll-dark',
+            '0'
+        );
+
+        var gradient = document.createElement('div');
+        gradient.className = 'mi-fixed-background__gradient';
+
+        backgroundElement.appendChild(backgroundImage);
+        backgroundElement.appendChild(backgroundImageNext);
+        backgroundElement.appendChild(backgroundScrollEffect);
+        backgroundElement.appendChild(gradient);
+
+        document.body.appendChild(backgroundElement);
+
+        updateBackgroundAnimation();
+        startScrollEffect();
+        startActivityCheck();
+    }
+
+    function setFixedBackground(url, token, callback) {
+        if (
+            !url ||
+            token !== activeRenderToken ||
+            !backgroundElement ||
+            !backgroundImageNext
+        ) {
+            if (callback) callback(false);
+            return;
+        }
+
+        var requestId = ++backgroundRequestId;
+        var preload = new Image();
+
+        preload.onload = function () {
+            if (
+                requestId !== backgroundRequestId ||
+                token !== activeRenderToken ||
+                !backgroundElement ||
+                !document.body.contains(backgroundElement)
+            ) {
+                if (callback) callback(false);
+                return;
+            }
+
+            var next = backgroundImageNext;
+            var current = backgroundImage;
+
+            next.onload = null;
+            next.onerror = null;
+
+            next.src = url;
+
+            restartImageAnimation(next);
+
+            next.classList.add('visible');
+            current.classList.remove('visible');
+
+            backgroundImage = next;
+            backgroundImageNext = current;
+
+            if (callback) callback(true);
+        };
+
+        preload.onerror = function () {
+            if (requestId === backgroundRequestId) {
+                if (callback) callback(false);
+            }
+        };
+
+        preload.src = url;
+    }
+
+    /*
+     * ACTIVITY CHECK
+     */
+
+    function checkCardPresence() {
+        if (!activeCardElement || !backgroundElement) return;
+
+        if (
+            !document.body.contains(activeCardElement) ||
+            !activeCardElement.getClientRects().length
+        ) {
+            cleanupActiveCard(true);
+        }
+    }
+
+    function checkActiveActivity() {
+        if (!activeCardElement || !backgroundElement) return;
+
+        try {
+            var active = null;
+
+            if (
+                Lampa.Activity &&
+                typeof Lampa.Activity.active === 'function'
+            ) {
+                active = Lampa.Activity.active();
+            }
+
+            if (!active) return;
+
+            var component = active.component || '';
+
+            if (
+                component &&
+                component !== 'full' &&
+                component !== 'full_start'
+            ) {
+                cleanupActiveCard(true);
+            }
+        } catch (e) {}
+    }
+
+    function startActivityCheck() {
+        stopActivityCheck();
+
+        if (!activeCardElement || !backgroundElement) return;
+
+        activityCheckTimer = setInterval(function () {
+            if (!activeCardElement || !backgroundElement) {
+                stopActivityCheck();
+                return;
+            }
+
+            checkActiveActivity();
+
+            if (backgroundElement) {
+                checkCardPresence();
+            }
+        }, 250);
+    }
+
+    /*
+     * DOM OBSERVER
+     */
+
+    function startDomObserver() {
+        if (domObserver || !document.body) return;
+
+        domObserver = new MutationObserver(function () {
+            if (
+                !activeCardElement ||
+                !backgroundElement ||
+                cleanupFrame
+            ) return;
+
+            cleanupFrame = requestAnimationFrame(function () {
+                cleanupFrame = null;
+                checkCardPresence();
+            });
+        });
+
+        domObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class', 'style', 'hidden']
+        });
+    }
+
+    /*
+     * SLIDESHOW
+     */
+
+    function getBackdropUrl(item) {
+        if (!item || !item.file_path) return '';
+
+        return Lampa.TMDB.image(
+            '/t/p/' +
+            getBackdropQuality() +
+            item.file_path
+        );
+    }
+
+    function startPosterSlideshow(items, token) {
+        stopSlideshow();
+
+        activeBackdrops = items || [];
+        slideshowIndex = 0;
+
+        updateBackgroundAnimation();
+
+        if (
+            !Lampa.Storage.get('mobile_interface_slideshow') ||
+            !activeBackdrops ||
+            activeBackdrops.length < 2 ||
+            token !== activeRenderToken
+        ) return;
+
+        var interval = getSlideshowInterval();
+
+        slideshowTimer = setInterval(function () {
+            if (
+                token !== activeRenderToken ||
+                !activeCardElement ||
+                !backgroundElement ||
+                !document.body.contains(activeCardElement)
+            ) {
+                stopSlideshow();
+                return;
+            }
+
+            checkActiveActivity();
+
+            if (!backgroundElement || slideshowLoading) return;
+
+            var nextIndex = (slideshowIndex + 1) %
+                activeBackdrops.length;
+
+            var url = getBackdropUrl(
+                activeBackdrops[nextIndex]
+            );
+
+            if (!url) {
+                slideshowIndex = nextIndex;
+                return;
+            }
+
+            slideshowLoading = true;
+
+            setFixedBackground(url, token, function (success) {
+                if (token !== activeRenderToken) return;
+
+                slideshowLoading = false;
+
+                if (success) {
+                    slideshowIndex = nextIndex;
+                }
+            });
+
+        }, interval);
+    }
+
+    function restartActiveSlideshow() {
+        if (!activeCardElement || !backgroundElement) return;
+
+        updateBackgroundAnimation();
+
+        startPosterSlideshow(
+            activeBackdrops,
+            activeRenderToken
+        );
+
+        // Одразу оновлюємо фон після зміни якості.
+        if (activeBackdrops.length) {
+            var url = getBackdropUrl(activeBackdrops[slideshowIndex]);
+
+            if (url) {
+                setFixedBackground(url, activeRenderToken);
+            }
+        }
+    }
+
+    /*
+     * IMAGE ANALYSIS
+     */
+
+    function isImageDark(src, callback) {
         var img = new Image();
 
         img.crossOrigin = 'Anonymous';
@@ -75,47 +685,46 @@
                 var canvas = document.createElement('canvas');
                 var ctx = canvas.getContext('2d');
 
-                canvas.width = 40;
-                canvas.height = 40;
+                canvas.width = canvas.height = 40;
 
                 ctx.drawImage(img, 0, 0, 40, 40);
 
-                var imgData = ctx.getImageData(0, 0, 40, 40);
-                var data = imgData.data;
+                var pixels = ctx.getImageData(
+                    0, 0, 40, 40
+                ).data;
 
-                var totalBrightness = 0;
-                var hasColor = false;
+                var total = 0;
                 var count = 0;
+                var hasColor = false;
 
-                for (var i = 0; i < data.length; i += 4) {
-                    var alpha = data[i + 3];
+                for (var i = 0; i < pixels.length; i += 4) {
+                    if (pixels[i + 3] < 50) continue;
 
-                    if (alpha > 50) {
-                        var r = data[i];
-                        var g = data[i + 1];
-                        var b = data[i + 2];
+                    var r = pixels[i];
+                    var g = pixels[i + 1];
+                    var b = pixels[i + 2];
 
-                        var brightness =
-                            (r * 299 + g * 587 + b * 114) / 1000;
+                    total += (
+                        r * 299 +
+                        g * 587 +
+                        b * 114
+                    ) / 1000;
 
-                        totalBrightness += brightness;
-                        count++;
+                    count++;
 
-                        if (
-                            Math.max(r, g, b) -
-                            Math.min(r, g, b) > 30
-                        ) {
-                            hasColor = true;
-                        }
+                    if (
+                        Math.max(r, g, b) -
+                        Math.min(r, g, b) > 30
+                    ) {
+                        hasColor = true;
                     }
                 }
 
-                var avgBrightness = count > 0
-                    ? totalBrightness / count
-                    : 255;
-
-                callback(avgBrightness < 110 && !hasColor);
-
+                callback(
+                    count > 0 &&
+                    total / count < 110 &&
+                    !hasColor
+                );
             } catch (e) {
                 callback(false);
             }
@@ -125,667 +734,264 @@
             callback(false);
         };
 
-        img.src = imgSrc;
+        img.src = src;
     }
 
     /*
-     * DUPLICATE HEADER METADATA CLEANUP
+     * DYNAMIC TITLE LOGO
+     */
+
+    function restoreTitleText($title, fallbackText) {
+        if (!$title || !$title.length) return;
+
+        var text = fallbackText || '';
+
+        if (!text) {
+            text = $title.attr('data-mi-title') || '';
+        }
+
+        $title
+            .removeClass('mi-logo-wide mi-logo-tall mi-logo-standard')
+            .addClass('mi-title-text-mode')
+            .empty();
+
+        $('<span class="mi-title-fallback"></span>')
+            .text(text)
+            .appendTo($title);
+    }
+
+    function detectLogoShape(img, $title) {
+        if (!img || !img.naturalWidth || !img.naturalHeight) return;
+
+        var ratio = img.naturalWidth / img.naturalHeight;
+
+        $title.removeClass(
+            'mi-logo-wide mi-logo-tall mi-logo-standard'
+        );
+
+        if (ratio >= 2.35) {
+            $title.addClass('mi-logo-wide');
+        } else if (ratio <= 0.82) {
+            $title.addClass('mi-logo-tall');
+        } else {
+            $title.addClass('mi-logo-standard');
+        }
+
+        $title.removeClass('mi-title-text-mode');
+    }
+
+    function applyTitleLogo(data, movie, $render, token) {
+        var $title = $render.find(
+            '.full-start-new__title'
+        ).first();
+
+        if (!$title.length) return;
+
+        var fallbackText = movie.title ||
+            movie.name ||
+            movie.original_title ||
+            movie.original_name ||
+            '';
+
+        $title.attr('data-mi-title', fallbackText);
+
+        var logos = data.images && data.images.logos
+            ? data.images.logos
+            : [];
+
+        if (!logos.length) {
+            restoreTitleText($title, fallbackText);
+            return;
+        }
+
+        var language = Lampa.Storage.get('language') || 'uk';
+
+        var logo =
+            logos.filter(function (item) {
+                return item.iso_639_1 === language;
+            })[0] ||
+            logos.filter(function (item) {
+                return item.iso_639_1 === 'uk';
+            })[0] ||
+            logos.filter(function (item) {
+                return item.iso_639_1 === 'en';
+            })[0] ||
+            logos.filter(function (item) {
+                return item.iso_639_1 === null;
+            })[0] ||
+            logos[0];
+
+        if (!logo || !logo.file_path) {
+            restoreTitleText($title, fallbackText);
+            return;
+        }
+
+        var logoUrl = Lampa.TMDB.image(
+            '/t/p/' +
+            getTitleLogoQuality() +
+            logo.file_path.replace('.svg', '.png')
+        );
+
+        var image = new Image();
+
+        image.onload = function () {
+            if (!isRenderValid($render, token)) return;
+
+            var $img = $('<img>')
+                .attr('src', logoUrl)
+                .attr('alt', fallbackText);
+
+            $img.on('load', function () {
+                if (!isRenderValid($render, token)) return;
+
+                detectLogoShape(this, $title);
+            });
+
+            $title
+                .removeClass('mi-title-text-mode')
+                .empty()
+                .append($img);
+
+            if ($img[0].complete) {
+                detectLogoShape($img[0], $title);
+            }
+        };
+
+        image.onerror = function () {
+            if (token !== activeRenderToken) return;
+
+            restoreTitleText($title, fallbackText);
+        };
+
+        image.src = logoUrl;
+    }
+
+    /*
+     * STUDIO LOGOS
+     */
+
+    function chooseStudio(data, movie) {
+        var isTv = !!(movie.name || movie.first_air_date);
+
+        var primary = isTv
+            ? (data.networks || [])
+            : (data.production_companies || []);
+
+        var secondary = isTv
+            ? (data.production_companies || [])
+            : (data.networks || []);
+
+        var candidates = primary.concat(secondary);
+
+        candidates = candidates.filter(function (item) {
+            return item && item.logo_path;
+        });
+
+        if (!candidates.length) return null;
+
+        return candidates[0];
+    }
+
+    function applyStudioLogo(data, movie, $render, token) {
+        $render.find('.studio-header-brand').remove();
+
+        if (!Lampa.Storage.get('mobile_interface_studios')) {
+            return;
+        }
+
+        var studio = chooseStudio(data, movie);
+
+        if (!studio || !studio.logo_path) return;
+
+        var studioUrl = Lampa.TMDB.image(
+            '/t/p/w200' + studio.logo_path
+        );
+
+        var $brand = $('<div class="studio-header-brand"></div>');
+
+        var $img = $('<img>')
+            .attr('src', studioUrl)
+            .attr('alt', studio.name || '')
+            .attr('loading', 'eager');
+
+        $brand.append($img);
+
+        $img.on('error', function () {
+            if (token === activeRenderToken) {
+                $brand.remove();
+            }
+        });
+
+        isImageDark(studioUrl, function (dark) {
+            if (
+                token !== activeRenderToken ||
+                !$render[0] ||
+                !document.body.contains($render[0]) ||
+                !$img[0] ||
+                !$img[0].isConnected
+            ) return;
+
+            if (dark) {
+                $img.addClass('is-dark-logo');
+            }
+        });
+
+        var $title = $render.find(
+            '.full-start-new__title'
+        ).first();
+
+        if ($title.length) {
+            $title.before($brand);
+        }
+    }
+
+    /*
+     * METADATA
      */
 
     function hideDuplicateHeaderMetadata($render) {
-        if (!$render || !$render.length) return;
-
-        var $right = $render.find('.full-start-new__right').first();
+        var $right = $render.find(
+            '.full-start-new__right'
+        ).first();
 
         if (!$right.length) return;
 
-        var root = $right[0];
-
-        var title = $right.find('.full-start-new__title').first()[0];
+        var title = $right.find(
+            '.full-start-new__title'
+        ).first()[0];
 
         if (!title) return;
 
-        var protectedSelector = [
-            '.full-start-new__title',
-            '.full-start-new__tagline',
-            '.full-start-new__buttons',
-            '.studio-header-brand',
-            '.plugin-meta-row',
-            '.full-start__rates',
-            '.full-start__button',
-            'button',
-            'a',
-            'input',
-            'img',
-            'video',
-            'svg'
-        ].join(',');
+        $right.children().each(function () {
+            var el = this;
 
-        function isProtected(element) {
-            if (!element || element === root) return true;
+            if (
+                el === title ||
+                el.classList.contains('plugin-meta-row') ||
+                el.classList.contains('full-start-new__tagline') ||
+                el.classList.contains('full-start-new__buttons') ||
+                el.classList.contains('studio-header-brand')
+            ) return;
 
-            if (element.matches && element.matches(protectedSelector)) {
-                return true;
-            }
+            if (el.querySelector(
+                '.full-start-new__title, .full-start-new__buttons'
+            )) return;
 
-            if (element.querySelector && element.querySelector(protectedSelector)) {
-                return true;
-            }
-
-            return false;
-        }
-
-        function isYearCountryLine(element) {
-            if (!element) return false;
-
-            var text = String(element.textContent || '')
+            var text = (el.textContent || '')
                 .replace(/\s+/g, ' ')
                 .trim();
 
-            if (!text || text.length > 90) return false;
-
-            var yearMatch = text.match(/\b(?:19|20)\d{2}\b/);
-
-            if (!yearMatch) return false;
-
-            var remaining = text
-                .replace(/\b(?:19|20)\d{2}\b/g, '')
-                .replace(/[•·|,;:\/\-–—()[\]]/g, '')
-                .replace(/\s+/g, '')
-                .trim();
-
-            return /[\p{L}]/u.test(remaining);
-        }
-
-        var candidates = [];
-        var elements = root.querySelectorAll('*');
-
-        for (var i = 0; i < elements.length; i++) {
-            var element = elements[i];
-
             if (
-                element.classList.contains('mi312-header-meta-hidden') ||
-                isProtected(element)
-            ) {
-                continue;
-            }
+                text.length < 3 ||
+                text.length > 90 ||
+                !/\b(?:19|20)\d{2}\b/.test(text)
+            ) return;
 
-            if (!isYearCountryLine(element)) continue;
-
-            var position = element.compareDocumentPosition(title);
-
-            var beforeTitle = !!(position & 4);
-
-            if (!beforeTitle) continue;
-
-            candidates.push(element);
-        }
-
-        candidates.forEach(function (element) {
-            if (!element.parentElement) return;
-
-            var target = element;
-            var current = element;
-
-            for (var depth = 0; depth < 3; depth++) {
-                var parent = current.parentElement;
-
-                if (!parent || parent === root) break;
-
-                if (isProtected(parent)) break;
-
-                var parentText = String(parent.textContent || '')
-                    .replace(/\s+/g, ' ')
-                    .trim();
-
-                var childText = String(target.textContent || '')
-                    .replace(/\s+/g, ' ')
-                    .trim();
-
-                if (parentText !== childText) break;
-
-                target = parent;
-                current = parent;
-            }
-
-            if (
-                target &&
-                target !== root &&
-                !isProtected(target)
-            ) {
-                target.classList.add('mi312-header-meta-hidden');
+            if (el.compareDocumentPosition(title) & 4) {
+                el.classList.add('mi330-header-meta-hidden');
             }
         });
     }
-
-    /*
-     * STYLES
-     */
-
-    function applyStyles() {
-        var style = document.getElementById('mobile-interface-styles');
-
-        if (!style) {
-            style = document.createElement('style');
-            style.id = 'mobile-interface-styles';
-            document.head.appendChild(style);
-        }
-
-        var isPosterAnim = Lampa.Storage.get(
-            'mobile_interface_animation'
-        );
-
-        var isUIAnim = Lampa.Storage.get(
-            'mobile_interface_ui_anim'
-        );
-
-        var animEffect = Lampa.Storage.get(
-            'mobile_interface_ui_anim_effect',
-            'cinematic'
-        );
-
-        var lHeight = Lampa.Storage.get(
-            'mobile_interface_logo_size_v2',
-            '125'
-        );
-
-        var showTagline = Lampa.Storage.get(
-            'mobile_interface_show_tagline'
-        );
-
-        var blocksGap = Lampa.Storage.get(
-            'mobile_interface_blocks_gap',
-            '8px'
-        );
-
-        var rSize = Lampa.Storage.get(
-            'mobile_interface_ratings_size',
-            '0.45em'
-        );
-
-        var animNames = [
-            'fluid',
-            'cyber',
-            'cinematic',
-            'elastic',
-            'minimal'
-        ];
-
-        if (animNames.indexOf(animEffect) === -1) {
-            animEffect = 'cinematic';
-        }
-
-        var animTiming = animEffect === 'elastic'
-            ? 'cubic-bezier(0.34,1.56,0.64,1)'
-            : 'cubic-bezier(0.16,1,0.3,1)';
-
-        var enter = isUIAnim
-            ? 'animation:anim_' + animEffect +
-              ' .8s ' + animTiming + ' both;'
-            : '';
-
-        var css = '';
-
-        /*
-         * ANIMATIONS
-         */
-
-        css += '@keyframes kenBurnsEffect{';
-        css += '0%{transform:scale(1)}';
-        css += '50%{transform:scale(1.075)}';
-        css += '100%{transform:scale(1)}';
-        css += '}';
-
-        css += '@keyframes anim_fluid{';
-        css += '0%{opacity:0;transform:translate3d(0,22px,0) scale(.97);filter:blur(7px)}';
-        css += '100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}';
-        css += '}';
-
-        css += '@keyframes anim_cyber{';
-        css += '0%{opacity:0;transform:translate3d(-24px,0,0);filter:brightness(1.4)}';
-        css += '100%{opacity:1;transform:translate3d(0,0,0);filter:brightness(1)}';
-        css += '}';
-
-        css += '@keyframes anim_cinematic{';
-        css += '0%{opacity:0;transform:translate3d(0,18px,0) scale(1.025);filter:blur(6px)}';
-        css += '100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}';
-        css += '}';
-
-        css += '@keyframes anim_elastic{';
-        css += '0%{opacity:0;transform:scale(.88)}';
-        css += '75%{opacity:1;transform:scale(1.025)}';
-        css += '100%{opacity:1;transform:scale(1)}';
-        css += '}';
-
-        css += '@keyframes anim_minimal{';
-        css += '0%{opacity:0;transform:translateY(9px)}';
-        css += '100%{opacity:1;transform:translateY(0)}';
-        css += '}';
-
-        css += '@keyframes poster_fade_in{';
-        css += '0%{opacity:0;transform:scale(1.025)}';
-        css += '100%{opacity:1;transform:scale(1)}';
-        css += '}';
-
-        css += '@keyframes premium_glow{';
-        css += '0%,100%{filter:drop-shadow(0 4px 16px rgba(0,0,0,.85))}';
-        css += '50%{filter:drop-shadow(0 5px 23px rgba(255,255,255,.13))}';
-        css += '}';
-
-        css += '@media screen and (max-width:480px){';
-
-        /*
-         * MAIN CARD
-         */
-
-        css += '.full-start-new{';
-        css += 'position:relative!important;';
-        css += 'isolation:isolate;';
-        css += 'background:transparent!important;';
-        css += '}';
-
-        css += '.full-start-new .full-start__reactions,';
-        css += '.full-start-new [class*="reactions"]{';
-        css += 'display:none!important;';
-        css += '}';
-
-        /*
-         * DUPLICATE METADATA
-         */
-
-        css += '.full-start-new .mi312-header-meta-hidden{';
-        css += 'display:none!important;';
-        css += 'visibility:hidden!important;';
-        css += 'height:0!important;';
-        css += 'min-height:0!important;';
-        css += 'margin:0!important;';
-        css += 'padding:0!important;';
-        css += 'overflow:hidden!important;';
-        css += '}';
-
-        /*
-         * AGE RATING
-         */
-
-        css += '.full-start-new .full-start__age,';
-        css += '.full-start-new .full-start-new__age,';
-        css += '.full-start-new [class*="age"],';
-        css += '.full-start-new [class*="pg"]{';
-        css += 'display:none!important;';
-        css += 'visibility:hidden!important;';
-        css += '}';
-
-        css += '.full-start-new .full-start__status,';
-        css += '.full-start-new .full-start-new__status{';
-        css += 'display:none!important;';
-        css += '}';
-
-        css += '.full-start-new .full-start-new__details,';
-        css += '.full-start-new .full-start__info{';
-        css += 'display:none!important;';
-        css += '}';
-
-        /*
-         * CINEMATIC POSTER
-         */
-
-        css += '.full-start-new .full-start-new__poster{';
-        css += 'position:relative!important;';
-        css += 'overflow:hidden!important;';
-        css += 'background:#050608;';
-        css += 'z-index:1;';
-        css += 'height:62vh!important;';
-        css += 'min-height:390px;';
-
-        if (isUIAnim) {
-            css += 'animation:poster_fade_in .9s cubic-bezier(.16,1,.3,1) both;';
-        }
-
-        css += '}';
-
-        css += '.full-start-new .full-start-new__poster:after{';
-        css += 'content:"";';
-        css += 'position:absolute;';
-        css += 'inset:15% 0 0;';
-        css += 'pointer-events:none;';
-        css += 'z-index:2;';
-        css += 'background:linear-gradient(';
-        css += '180deg,';
-        css += 'rgba(5,7,11,0) 0%,';
-        css += 'rgba(5,7,11,.12) 22%,';
-        css += 'rgba(5,7,11,.38) 48%,';
-        css += 'rgba(5,7,11,.82) 78%,';
-        css += '#050608 100%';
-        css += ');';
-        css += '}';
-
-        css += '.full-start-new .full-start-new__poster img{';
-        css += 'position:absolute;';
-        css += 'inset:0;';
-        css += 'width:100%;';
-        css += 'height:100%;';
-        css += 'object-fit:cover;';
-        css += 'filter:saturate(1.06) contrast(1.045)!important;';
-        css += 'transform-origin:center center!important;';
-        css += 'transition:opacity 1.35s ease-in-out!important;';
-
-        if (isPosterAnim) {
-            css += 'animation:kenBurnsEffect 28s ease-in-out infinite!important;';
-        }
-
-        css += 'mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
-        css += '-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 64%,transparent 100%)!important;';
-        css += '}';
-
-        /*
-         * MAIN CONTENT
-         */
-
-        css += '.full-start-new .full-start-new__right{';
-        css += 'position:relative!important;';
-        css += 'z-index:3!important;';
-        css += 'display:flex!important;';
-        css += 'flex-direction:column!important;';
-        css += 'align-items:center!important;';
-        css += 'gap:' + blocksGap + '!important;';
-        css += 'padding:0 14px!important;';
-        css += 'margin-top:-168px!important;';
-        css += 'background:none!important;';
-        css += '}';
-
-        /*
-         * STUDIO LOGO
-         */
-
-        css += '.full-start-new .studio-header-brand{';
-        css += enter;
-        css += 'animation-delay:.04s;';
-        css += 'order:1;';
-        css += 'width:100%;';
-        css += 'display:flex;';
-        css += 'justify-content:center;';
-        css += 'align-items:center;';
-        css += 'margin:0 0 2px!important;';
-        css += 'min-height:20px;';
-        css += '}';
-
-        css += '.full-start-new .studio-header-brand img{';
-        css += 'height:20px!important;';
-        css += 'width:auto;';
-        css += 'max-width:120px;';
-        css += 'object-fit:contain;';
-        css += 'opacity:.94;';
-        css += 'filter:drop-shadow(0 2px 8px rgba(0,0,0,.95));';
-        css += 'transition:opacity .3s ease,filter .3s ease;';
-        css += '}';
-
-        css += '.full-start-new .studio-header-brand img.is-dark-logo{';
-        css += 'filter:brightness(0) invert(1) drop-shadow(0 2px 6px rgba(0,0,0,.8))!important;';
-        css += '}';
-
-        /*
-         * MOVIE LOGO
-         */
-
-        css += '.full-start-new .full-start-new__title{';
-        css += enter;
-        css += 'animation-delay:.1s;';
-        css += 'order:2;';
-        css += 'width:100%!important;';
-        css += 'min-height:60px;';
-        css += 'display:flex!important;';
-        css += 'justify-content:center!important;';
-        css += 'align-items:center!important;';
-        css += 'margin:0!important;';
-        css += 'overflow:visible!important;';
-        css += '}';
-
-        css += '.full-start-new .full-start-new__title img{';
-        css += 'display:block;';
-        css += 'height:auto!important;';
-        css += 'max-height:' + lHeight + 'px!important;';
-        css += 'width:auto!important;';
-        css += 'max-width:90vw!important;';
-        css += 'object-fit:contain!important;';
-        css += 'filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));';
-        css += 'margin:0!important;';
-        css += 'transition:filter .4s ease,transform .4s ease;';
-        css += '}';
-
-        /*
-         * TAGLINE
-         */
-
-        css += '.full-start-new .full-start-new__tagline{';
-        css += enter;
-        css += 'animation-delay:.17s;';
-        css += 'order:3;';
-        css += 'display:' + (showTagline ? 'block' : 'none') + '!important;';
-        css += 'max-width:90%;';
-        css += 'margin:1px 0 2px!important;';
-        css += 'text-align:center!important;';
-        css += 'font-family:Georgia,serif!important;';
-        css += 'font-size:.91em!important;';
-        css += 'line-height:1.5!important;';
-        css += 'font-style:italic!important;';
-        css += 'font-weight:400!important;';
-        css += 'letter-spacing:.025em;';
-        css += 'color:rgba(255,255,255,.82)!important;';
-        css += 'text-shadow:0 2px 12px rgba(0,0,0,.95);';
-        css += '}';
-
-        /*
-         * MINIMAL TRANSPARENT METADATA
-         */
-
-        css += '.full-start-new .plugin-meta-row{';
-        css += enter;
-        css += 'animation-delay:.23s;';
-        css += 'order:4;';
-        css += 'width:100%;';
-        css += 'max-width:100%;';
-        css += 'display:flex;';
-        css += 'justify-content:center;';
-        css += 'align-items:center;';
-        css += 'flex-wrap:wrap;';
-        css += 'gap:7px 9px;';
-        css += 'margin:4px 0 0!important;';
-        css += 'padding:3px 0;';
-        css += 'box-sizing:border-box;';
-        css += 'border:none!important;';
-        css += 'border-radius:0!important;';
-        css += 'background:transparent!important;';
-        css += 'box-shadow:none!important;';
-        css += 'backdrop-filter:none!important;';
-        css += '-webkit-backdrop-filter:none!important;';
-        css += 'font-family:Inter,-apple-system,system-ui,sans-serif;';
-        css += 'font-size:calc(' + rSize + ' * 2.25);';
-        css += 'line-height:1.5;';
-        css += 'color:rgba(255,255,255,.91);';
-        css += 'text-shadow:0 1px 5px rgba(0,0,0,.9);';
-        css += '}';
-
-        css += '.full-start-new .plugin-meta-row .info-text-item{';
-        css += 'font-size:.88em;';
-        css += 'font-weight:500;';
-        css += 'white-space:normal;';
-        css += 'text-align:center;';
-        css += 'letter-spacing:.025em;';
-        css += 'opacity:.94;';
-        css += '}';
-
-        /*
-         * THIN METADATA SEPARATORS
-         */
-
-        css += '.full-start-new .plugin-meta-row .info-separator{';
-        css += 'display:inline-block;';
-        css += 'width:1px;';
-        css += 'height:11px;';
-        css += 'min-width:1px;';
-        css += 'font-size:0;';
-        css += 'line-height:0;';
-        css += 'color:transparent;';
-        css += 'background:rgba(255,255,255,.38);';
-        css += 'margin:0 1px;';
-        css += 'opacity:.8;';
-        css += 'vertical-align:middle;';
-        css += '}';
-
-        /*
-         * NATIVE LAMPA RATINGS
-         */
-
-        css += '.full-start-new .plugin-meta-row .full-start__rates{';
-        css += 'display:inline-flex!important;';
-        css += 'align-items:center;';
-        css += 'justify-content:center;';
-        css += 'flex-wrap:wrap;';
-        css += 'gap:9px;';
-        css += 'margin:0!important;';
-        css += 'padding:0!important;';
-        css += 'background:none!important;';
-        css += '}';
-
-        css += '.full-start-new .plugin-meta-row .rate--tmdb,';
-        css += '.full-start-new .plugin-meta-row .rate--imdb,';
-        css += '.full-start-new .plugin-meta-row .rate--kp{';
-        css += 'display:inline-flex!important;';
-        css += 'align-items:center;';
-        css += 'margin:0!important;';
-        css += 'padding:0!important;';
-        css += 'font-size:.9em!important;';
-        css += 'white-space:nowrap!important;';
-        css += '}';
-
-        /*
-         * MINIMAL BUTTON CONTAINER
-         */
-
-        css += '.full-start-new .full-start-new__buttons{';
-        css += enter;
-        css += 'animation-delay:.31s;';
-        css += 'order:6;';
-        css += 'display:flex!important;';
-        css += 'justify-content:space-around!important;';
-        css += 'align-items:center!important;';
-        css += 'gap:7px;';
-        css += 'width:100%!important;';
-        css += 'max-width:100%!important;';
-        css += 'padding:3px 0 0!important;';
-        css += 'box-sizing:border-box!important;';
-        css += 'margin:7px 0 0!important;';
-        css += 'background:transparent!important;';
-        css += 'border:none!important;';
-        css += 'box-shadow:none!important;';
-        css += '}';
-
-        /*
-         * TRANSPARENT BUTTONS
-         */
-
-        css += '.full-start-new .full-start__button{';
-        css += 'position:relative;';
-        css += 'overflow:hidden;';
-        css += 'background:transparent!important;';
-        css += 'border:1px solid transparent!important;';
-        css += 'border-radius:12px!important;';
-        css += 'box-shadow:none!important;';
-        css += 'display:flex!important;';
-        css += 'flex-direction:column!important;';
-        css += 'align-items:center!important;';
-        css += 'justify-content:center!important;';
-        css += 'flex:1 1 0!important;';
-        css += 'min-width:0!important;';
-        css += 'min-height:54px;';
-        css += 'padding:8px 2px!important;';
-        css += 'transition:transform .22s cubic-bezier(.16,1,.3,1),background .22s ease,color .22s ease,opacity .22s ease;';
-        css += 'opacity:.9;';
-        css += '}';
-
-        /*
-         * REMOVE BUTTON DECORATIVE GLASS
-         */
-
-        css += '.full-start-new .full-start__button:before{';
-        css += 'display:none!important;';
-        css += 'content:none!important;';
-        css += '}';
-
-        /*
-         * SUBTLE PRESS EFFECT
-         */
-
-        css += '.full-start-new .full-start__button:active{';
-        css += 'transform:scale(.94);';
-        css += 'background:rgba(255,255,255,.075)!important;';
-        css += 'border-color:transparent!important;';
-        css += 'box-shadow:none!important;';
-        css += 'opacity:1;';
-        css += '}';
-
-        /*
-         * BUTTON ICONS
-         */
-
-        css += '.full-start-new .full-start__button svg,';
-        css += '.full-start-new .full-start__button img{';
-        css += 'position:relative;';
-        css += 'z-index:1;';
-        css += 'width:22px!important;';
-        css += 'height:22px!important;';
-        css += 'margin:0 0 5px!important;';
-        css += 'fill:#fff!important;';
-        css += 'filter:drop-shadow(0 2px 5px rgba(0,0,0,.65));';
-        css += 'transition:transform .22s ease,filter .22s ease;';
-        css += '}';
-
-        /*
-         * BUTTON LABELS
-         */
-
-        css += '.full-start-new .full-start__button span{';
-        css += 'position:relative;';
-        css += 'z-index:1;';
-        css += 'font-size:8px!important;';
-        css += 'line-height:1.2!important;';
-        css += 'text-transform:uppercase!important;';
-        css += 'opacity:.8!important;';
-        css += 'font-weight:650;';
-        css += 'letter-spacing:.065em;';
-        css += 'text-shadow:0 1px 5px rgba(0,0,0,.8);';
-        css += 'transition:opacity .22s ease;';
-        css += '}';
-
-        css += '.full-start-new .full-start__button:active svg,';
-        css += '.full-start-new .full-start__button:active img{';
-        css += 'transform:scale(.92);';
-        css += '}';
-
-        css += '.full-start-new .full-start__button:active span{';
-        css += 'opacity:1!important;';
-        css += '}';
-
-        css += '}';
-
-        /*
-         * REDUCED MOTION
-         */
-
-        css += '@media (prefers-reduced-motion:reduce){';
-        css += '.full-start-new *{';
-        css += 'animation-duration:.01ms!important;';
-        css += 'animation-iteration-count:1!important;';
-        css += 'transition-duration:.01ms!important;';
-        css += '}';
-        css += '}';
-
-        style.textContent = css;
-    }
-
-    /*
-     * TIME FORMAT
-     */
 
     function formatTime(mins) {
         if (!mins) return '';
@@ -793,52 +999,40 @@
         var h = Math.floor(mins / 60);
         var m = mins % 60;
 
-        return (h > 0 ? h + 'г ' : '') + m + 'хв';
+        if (h && m) return h + ' год ' + m + ' хв';
+        if (h) return h + ' год';
+
+        return m + ' хв';
     }
 
-    /*
-     * METADATA ROW
-     */
-
-    function renderMeta(container, e) {
+    function renderMeta(container, event) {
         container.find('.plugin-meta-row').remove();
 
-        var movie = e.data.movie || {};
-        var $metaRow = $('<div class="plugin-meta-row"></div>');
+        var movie = event.data.movie || {};
+        var $meta = $('<div class="plugin-meta-row"></div>');
 
         function addText(value) {
             if (
                 value === undefined ||
                 value === null ||
                 value === ''
-            ) {
-                return;
-            }
+            ) return;
 
-            if ($metaRow.children().length) {
-                $metaRow.append(
+            if ($meta.children().length) {
+                $meta.append(
                     '<span class="info-separator">•</span>'
                 );
             }
 
             $('<div class="info-text-item"></div>')
                 .text(String(value))
-                .appendTo($metaRow);
+                .appendTo($meta);
         }
 
-        /*
-         * YEAR
-         */
-
         var date = movie.release_date ||
-            movie.first_air_date ||
-            '';
+            movie.first_air_date || '';
 
         addText(date ? date.substring(0, 4) : '');
-
-        /*
-         * COUNTRY
-         */
 
         var country = '';
 
@@ -846,10 +1040,8 @@
             movie.production_countries &&
             movie.production_countries.length
         ) {
-            country =
-                movie.production_countries[0].name ||
-                movie.production_countries[0].iso_3166_1 ||
-                '';
+            country = movie.production_countries[0].name ||
+                movie.production_countries[0].iso_3166_1 || '';
         } else if (
             movie.origin_country &&
             movie.origin_country.length
@@ -859,10 +1051,6 @@
 
         addText(country);
 
-        /*
-         * RUNTIME
-         */
-
         var runtime = movie.runtime || (
             movie.episode_run_time &&
             movie.episode_run_time.length
@@ -870,266 +1058,126 @@
                 : 0
         );
 
-        if (runtime) {
-            addText(formatTime(runtime));
-        }
-
-        /*
-         * GENRES
-         */
+        if (runtime) addText(formatTime(runtime));
 
         if (movie.genres && movie.genres.length) {
             addText(
-                movie.genres
-                    .slice(0, 2)
-                    .map(function (g) {
-                        return g.name || '';
-                    })
-                    .filter(Boolean)
-                    .join(', ')
+                movie.genres.slice(0, 2).map(function (genre) {
+                    return genre.name || '';
+                }).filter(Boolean).join(', ')
             );
         }
 
-        /*
-         * NATIVE LAMPA RATINGS
-         */
-
         var $card = container.closest('.full-start-new');
-        var $nativeRates = $card.find('.full-start__rates').first();
+        var $rates = $card.find('.full-start__rates').first();
 
-        if (!$nativeRates.length) {
-            var $rates = $card.find(
+        if (!$rates.length) {
+            var $native = $card.find(
                 '.rate--tmdb, .rate--imdb, .rate--kp'
             );
 
-            if ($rates.length) {
-                $nativeRates = $(
-                    '<div class="full-start__rates"></div>'
-                );
+            if ($native.length) {
+                $rates = $('<div class="full-start__rates"></div>');
 
-                $rates.each(function () {
-                    $nativeRates.append(this);
+                $native.each(function () {
+                    $rates.append(this);
                 });
             }
         }
 
-        if ($nativeRates.length) {
-            if ($metaRow.children().length) {
-                $metaRow.append(
+        if ($rates.length) {
+            if ($meta.children().length) {
+                $meta.append(
                     '<span class="info-separator">•</span>'
                 );
             }
 
-            $nativeRates.appendTo($metaRow);
+            $rates.appendTo($meta);
         }
 
-        container.append($metaRow);
+        container.append($meta);
     }
 
     /*
-     * TMDB DETAILS
+     * MOVIE DETAILS
      */
 
-    function applyMovieDetailsData(
-        data,
-        movie,
-        $render,
-        renderToken
-    ) {
-        if (
-            renderToken !== activeRenderToken ||
-            !$render[0] ||
-            !document.body.contains($render[0])
-        ) {
-            return;
-        }
+    function applyMovieDetailsData(data, movie, $render, token) {
+        if (!isRenderValid($render, token)) return;
 
-        /*
-         * MOVIE LOGO
-         */
-
-        if (
-            data.images &&
-            data.images.logos &&
-            data.images.logos.length > 0
-        ) {
-            var lang = Lampa.Storage.get('language') || 'uk';
-
-            var logo = data.images.logos.filter(function (l) {
-                return l.iso_639_1 === lang;
-            })[0] || data.images.logos.filter(function (l) {
-                return l.iso_639_1 === 'en';
-            })[0] || data.images.logos[0];
-
-            if (logo) {
-                var logoUrl = Lampa.TMDB.image(
-                    '/t/p/' +
-                    Lampa.Storage.get(
-                        'mobile_interface_logo_quality',
-                        'w500'
-                    ) +
-                    logo.file_path.replace('.svg', '.png')
-                );
-
-                $render.find('.full-start-new__title')
-                    .html(
-                        $('<img>')
-                            .attr('src', logoUrl)
-                            .attr('alt', movie.title || movie.name || '')
-                    );
-            }
-        }
-
-        /*
-         * STUDIO LOGO
-         */
-
-        if (Lampa.Storage.get('mobile_interface_studios')) {
-            $render.find('.studio-header-brand').remove();
-
-            var studio = null;
-
-            if (data.networks && data.networks.length > 0) {
-                studio = data.networks.find(function (n) {
-                    return n.logo_path;
-                });
-            }
-
-            if (
-                !studio &&
-                data.production_companies &&
-                data.production_companies.length > 0
-            ) {
-                studio = data.production_companies.find(
-                    function (c) {
-                        return c.logo_path;
-                    }
-                );
-            }
-
-            if (studio && studio.logo_path) {
-                var studioLogoUrl = Lampa.TMDB.image(
-                    '/t/p/w200' + studio.logo_path
-                );
-
-                var $brand = $(
-                    '<div class="studio-header-brand">' +
-                    '<img src="' + studioLogoUrl +
-                    '" alt="' + (studio.name || '') +
-                    '">' +
-                    '</div>'
-                );
-
-                var $img = $brand.find('img');
-
-                $img.on('error', function () {
-                    $brand.remove();
-                });
-
-                isImageDark(studioLogoUrl, function (isDark) {
-                    if (
-                        renderToken !== activeRenderToken ||
-                        !$render[0] ||
-                        !document.body.contains($render[0])
-                    ) {
-                        return;
-                    }
-
-                    if (isDark) {
-                        $img.addClass('is-dark-logo');
-                    }
-                });
-
-                $render.find('.full-start-new__title')
-                    .before($brand);
-            }
-        }
-
-        /*
-         * BACKDROPS
-         */
+        applyTitleLogo(data, movie, $render, token);
+        applyStudioLogo(data, movie, $render, token);
 
         if (data.images && data.images.backdrops) {
             var backdrops = data.images.backdrops.filter(
-                function (elem) {
-                    return elem.aspect_ratio > 1.5 &&
-                        (
-                            !elem.iso_639_1 ||
-                            elem.iso_639_1 === 'xx'
-                        );
+                function (item) {
+                    return item.aspect_ratio > 1.5 &&
+                        (!item.iso_639_1 ||
+                         item.iso_639_1 === 'xx');
                 }
             );
 
-            if (backdrops.length === 0) {
+            if (!backdrops.length) {
                 backdrops = data.images.backdrops.filter(
-                    function (elem) {
-                        return elem.aspect_ratio > 1.5;
+                    function (item) {
+                        return item.aspect_ratio > 1.5;
                     }
                 );
             }
 
-            if (backdrops.length > 0) {
+            if (backdrops.length) {
                 backdrops.sort(function (a, b) {
-                    return (
-                        b.vote_average || 0
-                    ) - (
-                        a.vote_average || 0
-                    );
+                    return (b.vote_average || 0) -
+                        (a.vote_average || 0);
                 });
 
-                startPosterSlideshow(
-                    $render.find('.full-start-new__poster'),
-                    backdrops.slice(0, 15),
-                    renderToken
+                backdrops = backdrops.slice(0, 15);
+
+                setFixedBackground(
+                    getBackdropUrl(backdrops[0]),
+                    token
                 );
+
+                startPosterSlideshow(backdrops, token);
             }
         }
-
-        /*
-         * RECHECK DUPLICATE METADATA
-         */
 
         hideDuplicateHeaderMetadata($render);
     }
 
-    /*
-     * LOAD TMDB DETAILS
-     */
+    function loadMovieDetails(movie, $render, token) {
+        var id = movie.id;
 
-    function loadMovieDetails(movie, $render, renderToken) {
-        var movieId = movie.id;
+        var type = (movie.name || movie.first_air_date)
+            ? 'tv'
+            : 'movie';
 
-        var type = (
-            movie.name ||
-            movie.first_air_date
-        ) ? 'tv' : 'movie';
+        var key = type + ':' + id;
 
-        var cacheKey = type + ':' + movieId;
+        currentActiveId = key;
 
-        currentActiveId = cacheKey;
+        abortDetailsRequest();
 
-        if (detailsCache[cacheKey]) {
-            if (renderToken === activeRenderToken) {
-                applyMovieDetailsData(
-                    detailsCache[cacheKey],
-                    movie,
-                    $render,
-                    renderToken
-                );
-            }
+        if (detailsCache[key]) {
+            applyMovieDetailsData(
+                detailsCache[key],
+                movie,
+                $render,
+                token
+            );
 
             return;
         }
 
-        var url =
-            'https://api.themoviedb.org/3/' +
-            type + '/' + movieId +
-            '?api_key=' + Lampa.TMDB.key() +
-            '&append_to_response=images' +
-            '&include_image_language=uk,en,null';
+        var request = $.ajax({
+            url: 'https://api.themoviedb.org/3/' +
+                type +
+                '/' +
+                id +
+                '?api_key=' +
+                Lampa.TMDB.key() +
+                '&append_to_response=images&include_image_language=uk,en,null',
 
-        $.ajax({
-            url: url,
             type: 'GET',
             dataType: 'json',
             timeout: 12000,
@@ -1137,129 +1185,383 @@
             success: function (data) {
                 if (
                     !data ||
-                    renderToken !== activeRenderToken ||
-                    currentActiveId !== cacheKey
-                ) {
-                    return;
-                }
+                    token !== activeRenderToken ||
+                    currentActiveId !== key
+                ) return;
 
-                detailsCache[cacheKey] = data;
+                detailsCache[key] = data;
 
-                var cacheKeys = Object.keys(detailsCache);
+                var keys = Object.keys(detailsCache);
 
-                if (cacheKeys.length > 100) {
-                    delete detailsCache[cacheKeys[0]];
+                if (keys.length > 100) {
+                    delete detailsCache[keys[0]];
                 }
 
                 applyMovieDetailsData(
                     data,
                     movie,
                     $render,
-                    renderToken
+                    token
                 );
             },
 
-            error: function () {
-                // Помилка TMDB не повинна порушувати роботу картки.
+            error: function () {}
+        });
+
+        activeDetailsRequest = request;
+
+        request.always(function () {
+            if (activeDetailsRequest === request) {
+                activeDetailsRequest = null;
             }
         });
     }
 
     /*
-     * POSTER SLIDESHOW
+     * THEME CLASS
      */
 
-    function startPosterSlideshow($poster, items, renderToken) {
-        if (
-            !Lampa.Storage.get('mobile_interface_slideshow') ||
-            !items ||
-            !items.length ||
-            !$poster ||
-            !$poster.length
-        ) {
-            return;
+    function applyThemeToCard(card) {
+        if (!card) return;
+
+        card.setAttribute(
+            'data-mi-theme',
+            getTheme()
+        );
+    }
+
+    function refreshActiveTheme() {
+        if (activeCardElement) {
+            applyThemeToCard(activeCardElement);
         }
 
-        var index = 0;
+        applyStyles();
+    }
 
-        stopSlideshow();
+    /*
+     * STYLES
+     */
 
-        var intervalTime = parseInt(
-            Lampa.Storage.get(
-                'mobile_interface_slideshow_time',
-                '10000'
-            ),
-            10
+    function applyStyles() {
+        var style = document.getElementById(
+            'mobile-interface-styles'
         );
 
-        if (!intervalTime || intervalTime < 1000) {
-            intervalTime = 10000;
+        if (!style) {
+            style = document.createElement('style');
+            style.id = 'mobile-interface-styles';
+            document.head.appendChild(style);
         }
 
-        slideshowTimer = setInterval(function () {
-            if (
-                renderToken !== activeRenderToken ||
-                !$poster[0] ||
-                !document.body.contains($poster[0])
-            ) {
-                stopSlideshow();
-                return;
-            }
+        var posterAnim = Lampa.Storage.get(
+            'mobile_interface_animation'
+        );
 
-            index = (index + 1) % items.length;
+        var uiAnim = Lampa.Storage.get(
+            'mobile_interface_ui_anim'
+        );
 
-            var imgUrl = Lampa.TMDB.image(
-                '/t/p/' +
-                Lampa.Storage.get(
-                    'mobile_interface_slideshow_quality',
-                    'w780'
-                ) +
-                items[index].file_path
-            );
+        var effect = Lampa.Storage.get(
+            'mobile_interface_ui_anim_effect',
+            'cinematic'
+        );
 
-            var nextImg = new Image();
+        var logoHeight = Lampa.Storage.get(
+            'mobile_interface_logo_size_v2',
+            '125'
+        );
 
-            nextImg.onload = function () {
-                if (
-                    renderToken !== activeRenderToken ||
-                    !$poster[0] ||
-                    !document.body.contains($poster[0])
-                ) {
-                    return;
-                }
+        var showTagline = Lampa.Storage.get(
+            'mobile_interface_show_tagline'
+        );
 
-                var $current = $poster.find('img').first();
+        var gap = Lampa.Storage.get(
+            'mobile_interface_blocks_gap',
+            '8px'
+        );
 
-                var $next = $('<img>')
-                    .attr('src', imgUrl)
-                    .css({
-                        opacity: 0,
-                        transition: 'opacity 1.35s ease-in-out'
-                    });
+        var ratingSize = Lampa.Storage.get(
+            'mobile_interface_ratings_size',
+            '0.45em'
+        );
 
-                $poster.append($next);
+        var effects = [
+            'fluid',
+            'cyber',
+            'cinematic',
+            'elastic',
+            'minimal'
+        ];
 
-                requestAnimationFrame(function () {
-                    if (renderToken !== activeRenderToken) {
-                        return;
-                    }
+        if (effects.indexOf(effect) === -1) {
+            effect = 'cinematic';
+        }
 
-                    $next.css('opacity', 1);
-                    $current.css('opacity', 0);
-                });
+        var timing = effect === 'elastic'
+            ? 'cubic-bezier(0.34,1.56,0.64,1)'
+            : 'cubic-bezier(0.16,1,0.3,1)';
 
-                setTimeout(function () {
-                    if ($current && $current.length) {
-                        $current.remove();
-                    }
-                }, 1450);
-            };
+        var enter = uiAnim
+            ? 'animation:anim_' + effect + ' .8s ' +
+              timing + ' both;'
+            : '';
 
-            nextImg.onerror = function () {};
+        var css = '';
 
-            nextImg.src = imgUrl;
+        css += '@keyframes kenBurnsEffect{0%{transform:scale(1)}50%{transform:scale(1.075)}100%{transform:scale(1)}}';
 
-        }, intervalTime);
+        css += '@keyframes anim_fluid{0%{opacity:0;transform:translate3d(0,22px,0) scale(.97);filter:blur(7px)}100%{opacity:1;transform:none;filter:blur(0)}}';
+
+        css += '@keyframes anim_cyber{0%{opacity:0;transform:translate3d(-24px,0,0);filter:brightness(1.4)}100%{opacity:1;transform:none;filter:brightness(1)}}';
+
+        css += '@keyframes anim_cinematic{0%{opacity:0;transform:translate3d(0,18px,0) scale(1.025);filter:blur(6px)}100%{opacity:1;transform:none;filter:blur(0)}}';
+
+        css += '@keyframes anim_elastic{0%{opacity:0;transform:scale(.88)}75%{opacity:1;transform:scale(1.025)}100%{opacity:1;transform:scale(1)}}';
+
+        css += '@keyframes anim_minimal{0%{opacity:0;transform:translateY(9px)}100%{opacity:1;transform:translateY(0)}}';
+
+        /*
+         * BASE MOBILE LAYOUT
+         */
+
+        css += '@media screen and (max-width:600px){';
+
+        css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
+
+        /*
+         * ФОНОВІ ЗОБРАЖЕННЯ
+         *
+         * Геометрія залишена оригінальною:
+         * inset:0
+         * width:100%
+         * height:100%
+         * object-fit:cover
+         *
+         * Тут немає додаткового blur,
+         * збільшення розмірів або зміщення.
+         */
+
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity,transform;}';
+
+        css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
+
+        css += '.mi-fixed-background__image.visible{opacity:1!important;}';
+
+        /*
+         * SCROLL EFFECT OVERLAY
+         *
+         * Розташований над зображеннями,
+         * але під основним градієнтом.
+         *
+         * Backdrop-filter розмиває саме те,
+         * що знаходиться позаду overlay.
+         */
+
+        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:1!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;-webkit-backdrop-filter:blur(var(--mi-scroll-blur,0px));backdrop-filter:blur(var(--mi-scroll-blur,0px));}';
+
+        /*
+         * ADAPTIVE BACKGROUND CROPPING
+         */
+
+        css += '.mi-fixed-background__image{object-position:center 35%!important;}';
+
+        css += '@media (max-aspect-ratio:3/5){.mi-fixed-background__image{object-position:center 30%!important;transform-origin:center 35%;}}';
+
+        css += '@media (min-aspect-ratio:3/5) and (max-aspect-ratio:4/5){.mi-fixed-background__image{object-position:center 38%!important;}}';
+
+        css += '@media (min-aspect-ratio:4/5) and (max-aspect-ratio:1/1){.mi-fixed-background__image{object-position:center 42%!important;}}';
+
+        css += '@media (min-aspect-ratio:1/1){.mi-fixed-background__image{object-position:center center!important;}}';
+
+        css += '@media (min-width:430px) and (max-width:600px){.mi-fixed-background__image{object-position:center 40%!important;}}';
+
+        /*
+         * GRADIENT
+         */
+
+        css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);}';
+
+        /*
+         * CARD BASE
+         */
+
+        css += '.full-start-new{position:relative!important;z-index:1!important;isolation:isolate;background:transparent!important;}';
+
+        css += '.full-start-new .full-start__reactions,.full-start-new [class*="reactions"]{display:none!important;}';
+
+        css += '.full-start-new .mi330-header-meta-hidden{display:none!important;}';
+
+        css += '.full-start-new .full-start__age,.full-start-new .full-start-new__age,.full-start-new [class*="age"],.full-start-new [class*="pg"]{display:none!important;}';
+
+        css += '.full-start-new .full-start-new__status,.full-start-new .full-start__status,.full-start-new .full-start-new__details,.full-start-new .full-start__info{display:none!important;}';
+
+        css += '.full-start-new .full-start-new__poster{position:relative!important;height:62vh!important;height:62dvh!important;min-height:370px;overflow:hidden!important;background:transparent!important;z-index:1!important;}';
+
+        css += '.full-start-new .full-start-new__poster img{opacity:0!important;visibility:hidden!important;}';
+
+        css += '.full-start-new .full-start-new__poster:after{display:none!important;}';
+
+        css += '.full-start-new .full-start-new__right{position:relative!important;z-index:3!important;display:flex!important;flex-direction:column!important;align-items:center!important;gap:' + gap + '!important;padding:0 14px!important;margin-top:-168px!important;background:transparent!important;}';
+
+        /*
+         * STUDIO LOGO
+         */
+
+        css += '.full-start-new .studio-header-brand{' + enter + 'animation-delay:.04s;order:1;width:100%;display:flex;justify-content:center;align-items:center;margin:0 0 2px!important;min-height:24px;}';
+
+        css += '.full-start-new .studio-header-brand img{display:block;height:auto!important;width:auto!important;max-height:23px!important;max-width:145px!important;object-fit:contain!important;opacity:.96;filter:drop-shadow(0 2px 7px rgba(0,0,0,.95)) drop-shadow(0 0 3px rgba(255,255,255,.12));}';
+
+        css += '.full-start-new .studio-header-brand img.is-dark-logo{filter:brightness(0) invert(1) drop-shadow(0 2px 7px rgba(0,0,0,.9))!important;}';
+
+        /*
+         * DYNAMIC TITLE LOGO
+         */
+
+        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;}';
+
+        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0 auto!important;transition:all .35s ease;}';
+
+        /*
+         * WIDE LOGO: LOWER POSITION
+         */
+
+        css += '.full-start-new .full-start-new__title.mi-logo-wide{min-height:76px;margin-top:7px!important;margin-bottom:1px!important;}';
+
+        css += '.full-start-new .full-start-new__title.mi-logo-wide img{max-width:94vw!important;max-height:' + logoHeight + 'px!important;}';
+
+        /*
+         * TALL LOGO: MORE SPACE, SMALLER HEIGHT
+         */
+
+        css += '.full-start-new .full-start-new__title.mi-logo-tall{min-height:105px;margin-top:-8px!important;margin-bottom:0!important;}';
+
+        css += '.full-start-new .full-start-new__title.mi-logo-tall img{max-height:calc(' + logoHeight + 'px * 1.18)!important;max-width:68vw!important;}';
+
+        /*
+         * STANDARD LOGO
+         */
+
+        css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
+
+        /*
+         * FALLBACK TITLE
+         */
+
+        css += '.full-start-new .mi-title-fallback{display:block;width:100%;font-size:27px!important;line-height:1.13!important;font-weight:800!important;letter-spacing:.015em;text-align:center!important;text-transform:uppercase!important;color:#fff!important;text-shadow:0 3px 15px rgba(0,0,0,.95),0 1px 3px rgba(0,0,0,.9);padding:5px 8px;box-sizing:border-box;overflow-wrap:anywhere;}';
+
+        /*
+         * TAGLINE
+         */
+
+        css += '.full-start-new .full-start-new__tagline{' + enter + 'animation-delay:.17s;order:3;display:' + (showTagline ? 'block' : 'none') + '!important;max-width:90%;margin:1px 0 2px!important;text-align:center!important;font-family:Georgia,serif!important;font-size:.91em!important;line-height:1.5!important;font-style:italic!important;font-weight:400!important;letter-spacing:.025em;color:rgba(255,255,255,.82)!important;text-shadow:0 2px 12px rgba(0,0,0,.95);}';
+
+        /*
+         * METADATA
+         */
+
+        css += '.full-start-new .plugin-meta-row{' + enter + 'animation-delay:.23s;order:4;width:100%;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px 9px;margin:4px 0 0!important;padding:3px 0;box-sizing:border-box;background:transparent!important;border:none!important;box-shadow:none!important;font-family:Inter,-apple-system,system-ui,sans-serif;font-size:calc(' + ratingSize + ' * 2.25);line-height:1.5;color:rgba(255,255,255,.94);text-shadow:0 1px 6px rgba(0,0,0,.95);}';
+
+        css += '.full-start-new .plugin-meta-row .info-text-item{font-size:.88em;font-weight:500;text-align:center;letter-spacing:.025em;opacity:.96;}';
+
+        css += '.full-start-new .plugin-meta-row .info-separator{display:inline-block;width:1px;height:11px;background:rgba(255,255,255,.42);margin:0 1px;font-size:0;}';
+
+        css += '.full-start-new .plugin-meta-row .full-start__rates{display:inline-flex!important;align-items:center;justify-content:center;gap:9px;margin:0!important;padding:0!important;background:none!important;}';
+
+        css += '.full-start-new .plugin-meta-row .rate--tmdb,.full-start-new .plugin-meta-row .rate--imdb,.full-start-new .plugin-meta-row .rate--kp{display:inline-flex!important;align-items:center;margin:0!important;padding:0!important;font-size:.9em!important;white-space:nowrap!important;}';
+
+        /*
+         * BUTTONS
+         */
+
+        css += '.full-start-new .full-start-new__buttons{' + enter + 'animation-delay:.31s;order:6;display:flex!important;justify-content:space-around!important;align-items:center!important;gap:7px;width:100%!important;padding:3px 0 0!important;box-sizing:border-box!important;margin:7px 0 0!important;background:transparent!important;border:none!important;box-shadow:none!important;}';
+
+        css += '.full-start-new .full-start__button{position:relative;overflow:hidden;background:transparent!important;border:1px solid transparent!important;border-radius:12px!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;flex:1 1 0!important;min-width:0!important;min-height:54px;padding:8px 2px!important;transition:transform .22s ease,opacity .22s ease;opacity:.9;}';
+
+        css += '.full-start-new .full-start__button:before{display:none!important;content:none!important;}';
+
+        css += '.full-start-new .full-start__button:active{transform:scale(.94);background:rgba(255,255,255,.075)!important;opacity:1;}';
+
+        css += '.full-start-new .full-start__button svg,.full-start-new .full-start__button img{position:relative;z-index:1;width:22px!important;height:22px!important;margin:0 0 5px!important;fill:#fff!important;filter:drop-shadow(0 2px 5px rgba(0,0,0,.65));}';
+
+        css += '.full-start-new .full-start__button span{position:relative;z-index:1;font-size:8px!important;line-height:1.2!important;text-transform:uppercase!important;opacity:.8!important;font-weight:650;letter-spacing:.065em;text-shadow:0 1px 5px rgba(0,0,0,.8);}';
+
+        /*
+         * THEME: NETFLIX
+         */
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__right{gap:6px!important;margin-top:-145px!important;padding-left:18px!important;padding-right:18px!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__title{min-height:58px;margin-top:0!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__title img{max-width:84vw!important;max-height:' + Math.min(parseInt(logoHeight, 10) || 125, 145) + 'px!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .plugin-meta-row{margin-top:7px!important;gap:6px 8px;font-size:calc(' + ratingSize + ' * 2.35);}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__buttons{margin-top:10px!important;gap:9px;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button{background:rgba(255,255,255,.10)!important;border:1px solid rgba(255,255,255,.12)!important;border-radius:8px!important;backdrop-filter:blur(8px);min-height:58px;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child{background:rgba(255,255,255,.94)!important;color:#111!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child svg{filter:none!important;fill:#111!important;}';
+
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child span{color:#111!important;text-shadow:none!important;opacity:1!important;}';
+
+        /*
+         * THEME: MINIMAL
+         */
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__right{gap:5px!important;margin-top:-155px!important;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title{min-height:54px;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title img{max-height:calc(' + logoHeight + 'px * .85)!important;filter:drop-shadow(0 3px 10px rgba(0,0,0,.8));}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .studio-header-brand img{max-height:19px!important;opacity:.82;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .plugin-meta-row{opacity:.82;font-size:calc(' + ratingSize + ' * 2.05);margin-top:2px!important;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__buttons{margin-top:3px!important;}';
+
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start__button{min-height:48px;opacity:.78;}';
+
+        /*
+         * THEME: CLASSIC
+         */
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__right{gap:9px!important;margin-top:-130px!important;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title{min-height:65px;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title img{max-height:' + logoHeight + 'px!important;max-width:86vw!important;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__buttons{justify-content:center!important;gap:9px!important;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .full-start__button{background:rgba(0,0,0,.12)!important;border:1px solid rgba(255,255,255,.10)!important;border-radius:10px!important;}';
+
+        css += '.full-start-new[data-mi-theme="classic"] .mi-fixed-background__gradient{opacity:.92;}';
+
+        /*
+         * RESPONSIVE HEIGHTS
+         */
+
+        css += '@media (max-height:700px){.full-start-new .full-start-new__poster{height:56vh!important;height:56dvh!important;min-height:310px;}.full-start-new .full-start-new__right{margin-top:-145px!important;}}';
+
+        css += '@media (min-height:850px) and (max-width:600px){.full-start-new .full-start-new__poster{height:65vh!important;height:65dvh!important;min-height:440px;}.full-start-new .full-start-new__right{margin-top:-180px!important;}}';
+
+        css += '@media (max-width:360px){.full-start-new .full-start-new__right{padding-left:9px!important;padding-right:9px!important;}.full-start-new .full-start-new__title img{max-width:88vw!important;}.full-start-new .mi-title-fallback{font-size:23px!important;}.full-start-new .full-start__button span{font-size:7px!important;}}';
+
+        css += '}';
+
+        /*
+         * REDUCED MOTION
+         */
+
+        css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
+
+        style.textContent = css;
+
+        updateBackgroundAnimation();
     }
 
     /*
@@ -1267,75 +1569,70 @@
      */
 
     function init() {
-        Lampa.Listener.follow('full', function (e) {
+        startDomObserver();
 
+        Lampa.Listener.follow('activity', function () {
+            checkActiveActivity();
+
+            setTimeout(function () {
+                checkActiveActivity();
+            }, 100);
+        });
+
+        Lampa.Listener.follow('full', function (event) {
             if (
-                e.type === 'destroy' ||
-                e.type === 'onBeforeDestroy'
+                event.type === 'destroy' ||
+                event.type === 'onBeforeDestroy'
             ) {
-                activeRenderToken++;
-                stopSlideshow();
-                currentActiveId = null;
+                cleanupActiveCard(true);
                 return;
             }
 
             if (
-                window.innerWidth > 480 ||
-                (
-                    e.type !== 'complite' &&
-                    e.type !== 'complete'
-                )
-            ) {
-                return;
-            }
+                !isMobile() ||
+                (event.type !== 'complite' &&
+                 event.type !== 'complete')
+            ) return;
 
             if (
-                !e.data ||
-                !e.data.movie ||
-                !e.object ||
-                !e.object.activity
-            ) {
-                return;
-            }
+                !event.data ||
+                !event.data.movie ||
+                !event.object ||
+                !event.object.activity
+            ) return;
 
-            stopSlideshow();
+            var token = ++activeRenderToken;
 
-            var renderToken = ++activeRenderToken;
-            var movie = e.data.movie;
-            var $render = e.object.activity.render();
+            var movie = event.data.movie;
+            var $render = event.object.activity.render();
 
             if (!$render || !$render.length) {
+                cleanupActiveCard(false);
                 return;
             }
+
+            var card = $render.find(
+                '.full-start-new'
+            ).first()[0] ||
+                ($render.hasClass('full-start-new')
+                    ? $render[0]
+                    : $render[0]);
+
+            createFixedBackground(card);
+            applyThemeToCard(card);
 
             if (window.lampa_settings) {
                 window.lampa_settings.blur_poster = false;
             }
 
-            /*
-             * METADATA
-             */
-
             renderMeta(
                 $render.find('.full-start-new__right'),
-                e
+                event
             );
-
-            /*
-             * HIDE DUPLICATE YEAR/COUNTRY
-             */
 
             hideDuplicateHeaderMetadata($render);
 
-            /*
-             * TMDB
-             */
-
-            loadMovieDetails(
-                movie,
-                $render,
-                renderToken
-            );
+            loadMovieDetails(movie, $render, token);
         });
     }
 
@@ -1350,169 +1647,182 @@
             icon: '<svg height="36" viewBox="0 0 24 24" width="36" xmlns="http://www.w3.org/2000/svg"><path d="M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z" fill="white"/></svg>'
         });
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_animation',
-                type: 'trigger',
-                default: true
-            },
-            field: {
-                name: 'Зум-ефект постера (Ken Burns)'
-            },
-            onChange: applyStyles
-        });
+        function add(name, type, values, label, callback) {
+            var item = settings.filter(function (x) {
+                return x.id === name;
+            })[0];
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_ui_anim',
-                type: 'trigger',
-                default: true
-            },
-            field: {
-                name: 'Плавна анімація появи елементів'
-            },
-            onChange: applyStyles
-        });
+            if (!item) return;
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_ui_anim_effect',
-                type: 'select',
-                values: {
-                    fluid: 'Apple Fluid',
-                    cyber: 'Cyber Neon',
-                    cinematic: 'Cinematic Depth',
-                    elastic: 'Elastic Spring',
-                    minimal: 'Minimal Fade'
-                },
-                default: 'cinematic'
-            },
-            field: {
-                name: 'Стиль анімації появи'
-            },
-            onChange: applyStyles
-        });
+            var param = {
+                name: name,
+                type: type,
+                default: item.value
+            };
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_slideshow',
-                type: 'trigger',
-                default: true
-            },
-            field: {
-                name: 'Автозміна фонових кадрів'
-            },
-            onChange: function () {
-                stopSlideshow();
+            if (values) {
+                param.values = values;
             }
-        });
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_slideshow_time',
-                type: 'select',
-                values: {
-                    '10000': '10 сек',
-                    '15000': '15 сек',
-                    '20000': '20 сек'
+            Lampa.SettingsApi.addParam({
+                component: 'mobile_interface',
+                param: param,
+                field: {
+                    name: label
                 },
-                default: '10000'
+                onChange: callback || applyStyles
+            });
+        }
+
+        add(
+            'mobile_interface_theme',
+            'select',
+            {
+                cinematic: 'Cinematic — кінематографічний',
+                netflix: 'Netflix — преміальний',
+                minimal: 'Minimal — мінімалістичний',
+                classic: 'Classic — класичний'
             },
-            field: {
-                name: 'Інтервал зміни фону'
-            },
-            onChange: function () {
-                stopSlideshow();
+            'Режим оформлення картки',
+            refreshActiveTheme
+        );
+
+        add(
+            'mobile_interface_animation',
+            'trigger',
+            null,
+            'Зум-ефект фону (Ken Burns)',
+            function () {
+                applyStyles();
+                updateBackgroundAnimation();
             }
-        });
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_logo_size_v2',
-                type: 'select',
-                values: {
-                    '125': 'Малий',
-                    '150': 'Середній',
-                    '180': 'Стандартний',
-                    '210': 'Великий'
-                },
-                default: '125'
-            },
-            field: {
-                name: 'Висота логотипу тайтлу'
-            },
-            onChange: applyStyles
-        });
+        add(
+            'mobile_interface_ui_anim',
+            'trigger',
+            null,
+            'Плавна анімація появи елементів'
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_show_tagline',
-                type: 'trigger',
-                default: true
+        add(
+            'mobile_interface_ui_anim_effect',
+            'select',
+            {
+                fluid: 'Apple Fluid',
+                cyber: 'Cyber Neon',
+                cinematic: 'Cinematic Depth',
+                elastic: 'Elastic Spring',
+                minimal: 'Minimal Fade'
             },
-            field: {
-                name: 'Відображати слоган'
-            },
-            onChange: applyStyles
-        });
+            'Стиль анімації появи'
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_blocks_gap',
-                type: 'select',
-                values: {
-                    '8px': 'Компактний',
-                    '12px': 'Стандартний',
-                    '18px': 'Просторий',
-                    '24px': 'Панорамний'
-                },
-                default: '8px'
-            },
-            field: {
-                name: 'Відступи між блоками'
-            },
-            onChange: applyStyles
-        });
+        add(
+            'mobile_interface_slideshow',
+            'trigger',
+            null,
+            'Автозміна фонових кадрів',
+            restartActiveSlideshow
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_ratings_size',
-                type: 'select',
-                values: {
-                    '0.4em': 'Дрібний',
-                    '0.45em': 'Звичайний',
-                    '0.5em': 'Великий',
-                    '0.55em': 'Дуже великий'
-                },
-                default: '0.45em'
+        add(
+            'mobile_interface_slideshow_time',
+            'select',
+            {
+                '10000': '10 сек',
+                '15000': '15 сек',
+                '20000': '20 сек'
             },
-            field: {
-                name: 'Розмір шрифту інфо-блоків'
-            },
-            onChange: applyStyles
-        });
+            'Інтервал зміни фону',
+            restartActiveSlideshow
+        );
 
-        Lampa.SettingsApi.addParam({
-            component: 'mobile_interface',
-            param: {
-                name: 'mobile_interface_studios',
-                type: 'trigger',
-                default: true
+        // ВИБІР ЯКОСТІ ФОНУ
+
+        add(
+            'mobile_interface_slideshow_quality',
+            'select',
+            {
+                w500: '500 px — економна',
+                w780: '780 px — стандартна',
+                w1280: '1280 px — висока',
+                original: 'Original — максимальна'
             },
-            field: {
-                name: 'Показувати логотип студії'
+            'Якість фонового зображення',
+            restartActiveSlideshow
+        );
+
+        // ВИБІР ЯКОСТІ ЛОГОТИПА
+
+        add(
+            'mobile_interface_logo_quality',
+            'select',
+            {
+                w300: '300 px — економна',
+                w500: '500 px — стандартна',
+                w780: '780 px — висока',
+                original: 'Original — максимальна'
             },
-            onChange: applyStyles
-        });
+            'Якість логотипа назви фільму',
+            function () {
+                // Логотип оновиться при наступному відкритті картки.
+            }
+        );
+
+        add(
+            'mobile_interface_logo_size_v2',
+            'select',
+            {
+                '125': 'Малий',
+                '150': 'Середній',
+                '180': 'Стандартний',
+                '210': 'Великий'
+            },
+            'Висота логотипу тайтлу',
+            applyStyles
+        );
+
+        add(
+            'mobile_interface_show_tagline',
+            'trigger',
+            null,
+            'Відображати слоган'
+        );
+
+        add(
+            'mobile_interface_blocks_gap',
+            'select',
+            {
+                '8px': 'Компактний',
+                '12px': 'Стандартний',
+                '18px': 'Просторий',
+                '24px': 'Панорамний'
+            },
+            'Відступи між блоками'
+        );
+
+        add(
+            'mobile_interface_ratings_size',
+            'select',
+            {
+                '0.4em': 'Дрібний',
+                '0.45em': 'Звичайний',
+                '0.5em': 'Великий',
+                '0.55em': 'Дуже великий'
+            },
+            'Розмір шрифту інфо-блоків'
+        );
+
+        add(
+            'mobile_interface_studios',
+            'trigger',
+            null,
+            'Показувати логотип студії',
+            function () {
+                applyStyles();
+            }
+        );
     }
 
     /*
@@ -1529,15 +1839,15 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.1.2 Minimal Cinematic Premium initialized'
+            '[MOB_INTERFACE] 3.3.1 Premium Experience initialized'
         );
     }
 
     if (window.appready) {
         startPlugin();
     } else {
-        Lampa.Listener.follow('app', function (e) {
-            if (e.type === 'ready') {
+        Lampa.Listener.follow('app', function (event) {
+            if (event.type === 'ready') {
                 startPlugin();
             }
         });
