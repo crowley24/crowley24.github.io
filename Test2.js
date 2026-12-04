@@ -3,16 +3,18 @@
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.3.0
+     * MOB_INTERFACE 3.3.1
      * PREMIUM EXPERIENCE
      * Dynamic Logo Position
      * Adaptive Background
      * Multiple Card Themes
+     * Background & Title Logo Quality Settings
+     * Cinematic Scroll Zoom Effect
      * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V330_READY) return;
-    window.MOB_INTERFACE_V330_READY = true;
+    if (window.MOB_INTERFACE_V331_READY) return;
+    window.MOB_INTERFACE_V331_READY = true;
 
     var started = false;
 
@@ -26,6 +28,7 @@
     var backgroundElement = null;
     var backgroundImage = null;
     var backgroundImageNext = null;
+    var backgroundStage = null;
     var activeCardElement = null;
 
     var domObserver = null;
@@ -38,6 +41,10 @@
     var slideshowIndex = 0;
     var slideshowLoading = false;
 
+    // Scroll effect
+    var scrollFrame = null;
+    var scrollListenerActive = false;
+
     var settings = [
         { id: 'mobile_interface_animation', value: true },
         { id: 'mobile_interface_ui_anim', value: true },
@@ -45,13 +52,21 @@
         { id: 'mobile_interface_theme', value: 'cinematic' },
         { id: 'mobile_interface_slideshow', value: true },
         { id: 'mobile_interface_slideshow_time', value: '10000' },
-        { id: 'mobile_interface_slideshow_quality', value: 'w780' },
+
+        { id: 'mobile_interface_slideshow_quality', value: 'w1280' },
+
         { id: 'mobile_interface_logo_size_v2', value: '125' },
+
         { id: 'mobile_interface_logo_quality', value: 'w500' },
+
         { id: 'mobile_interface_show_tagline', value: true },
         { id: 'mobile_interface_blocks_gap', value: '8px' },
         { id: 'mobile_interface_ratings_size', value: '0.45em' },
-        { id: 'mobile_interface_studios', value: true }
+        { id: 'mobile_interface_studios', value: true },
+
+        // Нові налаштування Zoom під час прокручування
+        { id: 'mobile_interface_scroll_zoom', value: true },
+        { id: 'mobile_interface_scroll_strength', value: '70' }
     ];
 
     settings.forEach(function (item) {
@@ -82,6 +97,33 @@
             : 'cinematic';
     }
 
+    function getImageQuality(settingId, fallback, allowed) {
+        var quality = Lampa.Storage.get(
+            settingId,
+            fallback
+        );
+
+        return allowed.indexOf(quality) !== -1
+            ? quality
+            : fallback;
+    }
+
+    function getBackdropQuality() {
+        return getImageQuality(
+            'mobile_interface_slideshow_quality',
+            'w1280',
+            ['w500', 'w780', 'w1280', 'original']
+        );
+    }
+
+    function getTitleLogoQuality() {
+        return getImageQuality(
+            'mobile_interface_logo_quality',
+            'w500',
+            ['w300', 'w500', 'w780', 'original']
+        );
+    }
+
     function isMobile() {
         return window.innerWidth <= 600;
     }
@@ -91,6 +133,196 @@
             $render &&
             $render.length &&
             document.body.contains($render[0]);
+    }
+
+    /*
+     * SCROLL ZOOM EFFECT
+     */
+
+    function getScrollStrength() {
+        var strength = parseInt(
+            Lampa.Storage.get(
+                'mobile_interface_scroll_strength',
+                '70'
+            ),
+            10
+        );
+
+        if (isNaN(strength)) strength = 70;
+
+        return Math.max(40, Math.min(100, strength));
+    }
+
+    function getScrollContainer() {
+        if (!activeCardElement) return null;
+
+        var element = activeCardElement.parentElement;
+
+        while (element && element !== document.body) {
+            if (
+                element.scrollHeight >
+                element.clientHeight + 5
+            ) {
+                return element;
+            }
+
+            element = element.parentElement;
+        }
+
+        return null;
+    }
+
+    function getScrollProgress() {
+        var container = getScrollContainer();
+
+        var scrollTop = 0;
+        var maxScroll = 0;
+
+        if (container) {
+            scrollTop = container.scrollTop;
+            maxScroll = container.scrollHeight -
+                container.clientHeight;
+        } else {
+            var doc = document.documentElement;
+            var body = document.body;
+
+            scrollTop = window.pageYOffset ||
+                doc.scrollTop ||
+                body.scrollTop ||
+                0;
+
+            maxScroll = Math.max(
+                doc.scrollHeight,
+                body.scrollHeight
+            ) - window.innerHeight;
+        }
+
+        if (maxScroll <= 0) return 0;
+
+        return Math.max(
+            0,
+            Math.min(1, scrollTop / maxScroll)
+        );
+    }
+
+    function updateScrollZoom() {
+        scrollFrame = null;
+
+        if (
+            !backgroundStage ||
+            !backgroundElement ||
+            !activeCardElement
+        ) return;
+
+        var enabled = !!Lampa.Storage.get(
+            'mobile_interface_scroll_zoom',
+            true
+        );
+
+        if (!enabled) {
+            backgroundStage.style.setProperty(
+                '--mi-scroll-zoom',
+                '0'
+            );
+            return;
+        }
+
+        var progress = getScrollProgress();
+
+        // Ефект починається плавно та досягає максимуму
+        // приблизно на 75% прокручування.
+        progress = Math.max(
+            0,
+            Math.min(1, progress / 0.75)
+        );
+
+        // Плавна крива без різкого початку.
+        progress = progress * progress *
+            (3 - 2 * progress);
+
+        var strength = getScrollStrength();
+
+        // 70% = зменшення приблизно на 4,2%.
+        // 100% = максимальне зменшення приблизно на 6%.
+        var zoom = progress * 0.06 *
+            (strength / 100);
+
+        backgroundStage.style.setProperty(
+            '--mi-scroll-zoom',
+            zoom.toFixed(4)
+        );
+    }
+
+    function onScrollEffect() {
+        if (scrollFrame !== null) return;
+
+        scrollFrame = requestAnimationFrame(
+            updateScrollZoom
+        );
+    }
+
+    function startScrollEffect() {
+        stopScrollEffect();
+
+        if (
+            !activeCardElement ||
+            !backgroundElement
+        ) return;
+
+        document.addEventListener(
+            'scroll',
+            onScrollEffect,
+            true
+        );
+
+        window.addEventListener(
+            'scroll',
+            onScrollEffect,
+            { passive: true }
+        );
+
+        scrollListenerActive = true;
+
+        updateScrollZoom();
+    }
+
+    function stopScrollEffect() {
+        if (scrollListenerActive) {
+            document.removeEventListener(
+                'scroll',
+                onScrollEffect,
+                true
+            );
+
+            window.removeEventListener(
+                'scroll',
+                onScrollEffect
+            );
+
+            scrollListenerActive = false;
+        }
+
+        if (scrollFrame !== null) {
+            cancelAnimationFrame(scrollFrame);
+            scrollFrame = null;
+        }
+    }
+
+    function refreshScrollEffect() {
+        if (!backgroundStage) return;
+
+        if (!Lampa.Storage.get(
+            'mobile_interface_scroll_zoom',
+            true
+        )) {
+            backgroundStage.style.setProperty(
+                '--mi-scroll-zoom',
+                '0'
+            );
+            return;
+        }
+
+        updateScrollZoom();
     }
 
     /*
@@ -130,6 +362,7 @@
     function removeFixedBackground() {
         stopSlideshow();
         stopActivityCheck();
+        stopScrollEffect();
 
         invalidateBackgroundRequests();
 
@@ -140,6 +373,7 @@
         backgroundElement = null;
         backgroundImage = null;
         backgroundImageNext = null;
+        backgroundStage = null;
         activeCardElement = null;
 
         activeBackdrops = [];
@@ -156,6 +390,7 @@
 
         stopSlideshow();
         stopActivityCheck();
+        stopScrollEffect();
         abortDetailsRequest();
 
         removeFixedBackground();
@@ -234,6 +469,11 @@
         backgroundElement.className = 'mi-fixed-background';
         backgroundElement.setAttribute('aria-hidden', 'true');
 
+        // Окремий stage дає змогу змінювати масштаб фону,
+        // не конфліктуючи з Ken Burns на самих зображеннях.
+        backgroundStage = document.createElement('div');
+        backgroundStage.className = 'mi-fixed-background__stage';
+
         backgroundImage = document.createElement('img');
         backgroundImage.className =
             'mi-fixed-background__image visible';
@@ -245,14 +485,17 @@
         var gradient = document.createElement('div');
         gradient.className = 'mi-fixed-background__gradient';
 
-        backgroundElement.appendChild(backgroundImage);
-        backgroundElement.appendChild(backgroundImageNext);
-        backgroundElement.appendChild(gradient);
+        backgroundStage.appendChild(backgroundImage);
+        backgroundStage.appendChild(backgroundImageNext);
+        backgroundStage.appendChild(gradient);
+
+        backgroundElement.appendChild(backgroundStage);
 
         document.body.appendChild(backgroundElement);
 
         updateBackgroundAnimation();
         startActivityCheck();
+        startScrollEffect();
     }
 
     function setFixedBackground(url, token, callback) {
@@ -406,10 +649,7 @@
 
         return Lampa.TMDB.image(
             '/t/p/' +
-            Lampa.Storage.get(
-                'mobile_interface_slideshow_quality',
-                'w780'
-            ) +
+            getBackdropQuality() +
             item.file_path
         );
     }
@@ -482,6 +722,14 @@
             activeBackdrops,
             activeRenderToken
         );
+
+        if (activeBackdrops.length) {
+            var url = getBackdropUrl(activeBackdrops[slideshowIndex]);
+
+            if (url) {
+                setFixedBackground(url, activeRenderToken);
+            }
+        }
     }
 
     /*
@@ -641,10 +889,7 @@
 
         var logoUrl = Lampa.TMDB.image(
             '/t/p/' +
-            Lampa.Storage.get(
-                'mobile_interface_logo_quality',
-                'w500'
-            ) +
+            getTitleLogoQuality() +
             logo.file_path.replace('.svg', '.png')
         );
 
@@ -1069,10 +1314,6 @@
             document.head.appendChild(style);
         }
 
-        var posterAnim = Lampa.Storage.get(
-            'mobile_interface_animation'
-        );
-
         var uiAnim = Lampa.Storage.get(
             'mobile_interface_ui_anim'
         );
@@ -1144,6 +1385,9 @@
 
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
 
+        // Stage трохи більший за екран, щоб при Zoom не з'являлися краї.
+        css += '.mi-fixed-background__stage{position:absolute;inset:-7%;width:114%;height:114%;overflow:hidden;transform:scale(calc(1 - var(--mi-scroll-zoom, 0)));transform-origin:center center;transition:transform .12s linear;will-change:transform;}';
+
         css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity,transform;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
@@ -1212,25 +1456,13 @@
 
         css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;filter:drop-shadow(0 5px 18px rgba(0,0,0,.95)) drop-shadow(0 0 12px rgba(255,255,255,.08));margin:0 auto!important;transition:all .35s ease;}';
 
-        /*
-         * WIDE LOGO: LOWER POSITION
-         */
-
         css += '.full-start-new .full-start-new__title.mi-logo-wide{min-height:76px;margin-top:7px!important;margin-bottom:1px!important;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-wide img{max-width:94vw!important;max-height:' + logoHeight + 'px!important;}';
 
-        /*
-         * TALL LOGO: MORE SPACE, SMALLER HEIGHT
-         */
-
         css += '.full-start-new .full-start-new__title.mi-logo-tall{min-height:105px;margin-top:-8px!important;margin-bottom:0!important;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-tall img{max-height:calc(' + logoHeight + 'px * 1.18)!important;max-width:68vw!important;}';
-
-        /*
-         * STANDARD LOGO
-         */
 
         css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
 
@@ -1348,7 +1580,7 @@
          * REDUCED MOTION
          */
 
-        css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
+        css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.mi-fixed-background__stage,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
 
         style.textContent = css;
 
@@ -1530,6 +1762,32 @@
         );
 
         add(
+            'mobile_interface_slideshow_quality',
+            'select',
+            {
+                w500: '500 px — економна',
+                w780: '780 px — стандартна',
+                w1280: '1280 px — висока',
+                original: 'Original — максимальна'
+            },
+            'Якість фонового зображення',
+            restartActiveSlideshow
+        );
+
+        add(
+            'mobile_interface_logo_quality',
+            'select',
+            {
+                w300: '300 px — економна',
+                w500: '500 px — стандартна',
+                w780: '780 px — висока',
+                original: 'Original — максимальна'
+            },
+            'Якість логотипа назви фільму',
+            function () {}
+        );
+
+        add(
             'mobile_interface_logo_size_v2',
             'select',
             {
@@ -1582,6 +1840,30 @@
                 applyStyles();
             }
         );
+
+        // НОВЕ: ЕФЕКТ ZOOM ПІД ЧАС ПРОКРУЧУВАННЯ
+
+        add(
+            'mobile_interface_scroll_zoom',
+            'trigger',
+            null,
+            'Поступове зменшення фону під час прокручування',
+            refreshScrollEffect
+        );
+
+        add(
+            'mobile_interface_scroll_strength',
+            'select',
+            {
+                '40': 'Слабкий — 40%',
+                '55': 'Помірний — 55%',
+                '70': 'Стандартний — 70%',
+                '85': 'Сильний — 85%',
+                '100': 'Максимальний — 100%'
+            },
+            'Інтенсивність ефекту Zoom',
+            refreshScrollEffect
+        );
     }
 
     /*
@@ -1598,7 +1880,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.3.0 Premium Experience initialized'
+            '[MOB_INTERFACE] 3.3.1 Premium Experience initialized'
         );
     }
 
