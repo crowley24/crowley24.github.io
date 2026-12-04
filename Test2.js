@@ -6,7 +6,8 @@
      * MOB_INTERFACE 3.3.2
      * PREMIUM EXPERIENCE
      * Fixed Cinematic Background
-     * Fixed Cinematic Scroll Detection
+     * Fixed Cinematic Scroll
+     * No Zoom / No Scale
      * Dynamic Logo Position
      * Adaptive Background
      * Multiple Card Themes
@@ -18,7 +19,6 @@
     window.MOB_INTERFACE_V332_READY = true;
 
     var started = false;
-
     var activeRenderToken = 0;
     var currentActiveId = null;
     var detailsCache = {};
@@ -34,18 +34,18 @@
     var domObserver = null;
     var cleanupFrame = null;
     var activeDetailsRequest = null;
-
     var backgroundRequestId = 0;
 
     var activeBackdrops = [];
     var slideshowIndex = 0;
     var slideshowLoading = false;
 
-    // Cinematic Scroll
+    // Scroll
     var scrollFrame = null;
     var scrollListenerActive = false;
     var scrollHandler = null;
     var scrollContainer = null;
+    var pendingScrollTarget = null;
 
     var settings = [
         { id: 'mobile_interface_animation', value: true },
@@ -54,16 +54,13 @@
         { id: 'mobile_interface_theme', value: 'cinematic' },
         { id: 'mobile_interface_slideshow', value: true },
         { id: 'mobile_interface_slideshow_time', value: '10000' },
-
         { id: 'mobile_interface_slideshow_quality', value: 'w1280' },
         { id: 'mobile_interface_logo_size_v2', value: '125' },
         { id: 'mobile_interface_logo_quality', value: 'w500' },
-
         { id: 'mobile_interface_show_tagline', value: true },
         { id: 'mobile_interface_blocks_gap', value: '8px' },
         { id: 'mobile_interface_ratings_size', value: '0.45em' },
         { id: 'mobile_interface_studios', value: true },
-
         { id: 'mobile_interface_scroll_effect', value: 'cinematic' },
         { id: 'mobile_interface_scroll_strength', value: '70' }
     ];
@@ -97,10 +94,7 @@
     }
 
     function getImageQuality(settingId, fallback, allowed) {
-        var quality = Lampa.Storage.get(
-            settingId,
-            fallback
-        );
+        var quality = Lampa.Storage.get(settingId, fallback);
 
         return allowed.indexOf(quality) !== -1
             ? quality
@@ -173,7 +167,7 @@
     }
 
     /*
-     * CINEMATIC SCROLL CLEANUP
+     * SCROLL CLEANUP
      */
 
     function stopScrollEffect() {
@@ -199,6 +193,7 @@
 
         scrollHandler = null;
         scrollContainer = null;
+        pendingScrollTarget = null;
     }
 
     function resetScrollEffect() {
@@ -256,7 +251,6 @@
         stopSlideshow();
         stopActivityCheck();
         abortDetailsRequest();
-
         removeFixedBackground();
     }
 
@@ -321,7 +315,7 @@
     }
 
     /*
-     * CINEMATIC SCROLL SETTINGS
+     * SCROLL SETTINGS
      */
 
     function getScrollSettings() {
@@ -334,10 +328,14 @@
             'cinematic',
             'blur',
             'dark',
-            'zoom',
             'fade',
             'off'
         ];
+
+        /*
+         * Якщо в налаштуваннях залишилося старе значення zoom,
+         * воно автоматично перетворюється на cinematic.
+         */
 
         if (allowed.indexOf(mode) === -1) {
             mode = 'cinematic';
@@ -363,7 +361,6 @@
 
     /*
      * SCROLL CONTAINER DETECTION
-     * MOB_INTERFACE 3.3.2 FIX
      */
 
     function isScrollableElement(element) {
@@ -407,10 +404,6 @@
         return hasOverflow || hasLampaClass;
     }
 
-    /*
-     * Перевірка елемента та всіх його батьків.
-     */
-
     function findScrollableParent(element) {
         var depth = 0;
 
@@ -431,10 +424,6 @@
         return null;
     }
 
-    /*
-     * Пошук контейнера навколо активної картки.
-     */
-
     function findScrollContainer() {
         if (!activeCardElement) return null;
 
@@ -443,11 +432,6 @@
         );
 
         if (container) return container;
-
-        /*
-         * Lampa може використовувати окремий
-         * scroll__body поза деревом картки.
-         */
 
         var selectors = [
             '.scroll__body',
@@ -474,10 +458,6 @@
                 }
             }
         }
-
-        /*
-         * Пошук найближчого відповідного контейнера.
-         */
 
         var allScrollables = document.querySelectorAll(
             '.scroll__body, .scroll__content, .scroll'
@@ -529,11 +509,6 @@
         return null;
     }
 
-    /*
-     * Визначення контейнера безпосередньо
-     * з події прокручування.
-     */
-
     function getEventScrollContainer(eventTarget) {
         if (
             !eventTarget ||
@@ -554,25 +529,12 @@
         return null;
     }
 
-    /*
-     * Отримання актуального прогресу прокручування.
-     */
-
     function getScrollProgress(eventTarget) {
         var container = getEventScrollContainer(eventTarget);
-
-        /*
-         * Подія прокручування має найвищий пріоритет.
-         */
 
         if (container) {
             scrollContainer = container;
         }
-
-        /*
-         * Якщо подія не визначила контейнер,
-         * використовуємо збережений.
-         */
 
         if (
             !container &&
@@ -583,18 +545,10 @@
             container = scrollContainer;
         }
 
-        /*
-         * Повторний пошук у DOM.
-         */
-
         if (!container) {
             container = findScrollContainer();
             scrollContainer = container;
         }
-
-        /*
-         * Останній резерв — загальна сторінка.
-         */
 
         if (!container) {
             container =
@@ -617,7 +571,11 @@
     }
 
     /*
-     * APPLY CINEMATIC SCROLL EFFECT
+     * APPLY SCROLL EFFECT
+     *
+     * ВАЖЛИВО:
+     * Scale більше не змінюється.
+     * Фонове зображення не зменшується.
      */
 
     function applyScrollEffect(eventTarget) {
@@ -632,58 +590,47 @@
 
         var rawProgress = getScrollProgress(eventTarget);
 
-        /*
-         * Початок ефекту — майже одразу після прокручування.
-         * Максимальна інтенсивність — приблизно на 56%.
-         */
-
         var progress = clamp(
             (rawProgress - 0.015) / 0.55,
             0,
             1
         );
 
-        // Плавна крива ефекту.
         progress = progress * progress * (3 - 2 * progress);
 
         var amount = progress * options.strength;
 
         var blur = 0;
         var dark = 0;
+
+        /*
+         * Масштаб і прозорість залишаються незмінними.
+         */
+
         var scale = 1;
         var opacity = 1;
 
-        if (
-            options.mode === 'cinematic' ||
-            options.mode === 'blur'
-        ) {
-            blur = amount * (
-                options.mode === 'cinematic' ? 10 : 13
-            );
+        if (options.mode === 'cinematic') {
+            blur = amount * 10;
+            dark = amount * 0.58;
         }
 
-        if (
-            options.mode === 'cinematic' ||
-            options.mode === 'dark'
-        ) {
-            dark = amount * (
-                options.mode === 'cinematic' ? 0.68 : 0.82
-            );
+        if (options.mode === 'blur') {
+            blur = amount * 13;
         }
 
-        if (
-            options.mode === 'cinematic' ||
-            options.mode === 'zoom'
-        ) {
-            scale = 1 - amount * 0.055;
+        if (options.mode === 'dark') {
+            dark = amount * 0.65;
         }
+
+        /*
+         * Fade залишений як сумісний режим,
+         * але більше не зменшує прозорість зображення.
+         */
 
         if (options.mode === 'fade') {
-            opacity = 1 - amount * 0.9;
-        }
-
-        if (options.mode === 'cinematic') {
-            opacity = 1 - amount * 0.14;
+            blur = amount * 5;
+            dark = amount * 0.35;
         }
 
         backgroundElement.style.setProperty(
@@ -698,12 +645,12 @@
 
         backgroundElement.style.setProperty(
             '--mi-scroll-scale',
-            scale.toFixed(3)
+            '1'
         );
 
         backgroundElement.style.setProperty(
             '--mi-scroll-opacity',
-            opacity.toFixed(3)
+            '1'
         );
     }
 
@@ -712,10 +659,15 @@
      */
 
     function scheduleScrollEffect(eventTarget) {
+        pendingScrollTarget = eventTarget || pendingScrollTarget;
+
         if (scrollFrame) return;
 
         scrollFrame = requestAnimationFrame(function () {
             scrollFrame = null;
+
+            var target = pendingScrollTarget;
+            pendingScrollTarget = null;
 
             if (
                 !backgroundElement ||
@@ -725,7 +677,7 @@
                 return;
             }
 
-            applyScrollEffect(eventTarget);
+            applyScrollEffect(target);
         });
     }
 
@@ -759,11 +711,6 @@
             scheduleScrollEffect(target);
         };
 
-        /*
-         * Capture ловить прокручування внутрішніх
-         * scroll-контейнерів Lampa.
-         */
-
         document.addEventListener(
             'scroll',
             scrollHandler,
@@ -779,13 +726,7 @@
         scrollListenerActive = true;
 
         resetScrollEffect();
-
         scheduleScrollEffect();
-
-        /*
-         * Повторне визначення контейнера після
-         * завершення побудови інтерфейсу.
-         */
 
         [150, 350, 700, 1200, 2000].forEach(function (delay) {
             setTimeout(function () {
@@ -807,10 +748,6 @@
             }, delay);
         });
     }
-
-    /*
-     * REFRESH SCROLL EFFECT
-     */
 
     function refreshScrollEffect() {
         if (!backgroundElement) return;
@@ -902,7 +839,6 @@
 
             next.onload = null;
             next.onerror = null;
-
             next.src = url;
 
             restartImageAnimation(next);
@@ -1098,7 +1034,9 @@
         );
 
         if (activeBackdrops.length) {
-            var url = getBackdropUrl(activeBackdrops[slideshowIndex]);
+            var url = getBackdropUrl(
+                activeBackdrops[slideshowIndex]
+            );
 
             if (url) {
                 setFixedBackground(url, activeRenderToken);
@@ -1186,7 +1124,9 @@
         }
 
         $title
-            .removeClass('mi-logo-wide mi-logo-tall mi-logo-standard')
+            .removeClass(
+                'mi-logo-wide mi-logo-tall mi-logo-standard'
+            )
             .addClass('mi-title-text-mode')
             .empty();
 
@@ -1653,7 +1593,7 @@
     }
 
     /*
-     * THEME CLASS
+     * THEME
      */
 
     function applyThemeToCard(card) {
@@ -1751,32 +1691,35 @@
 
         css += '@keyframes anim_minimal{0%{opacity:0;transform:translateY(9px)}100%{opacity:1;transform:translateY(0)}}';
 
-        /*
-         * BASE MOBILE LAYOUT
-         */
-
         css += '@media screen and (max-width:600px){';
+
+        /*
+         * FIXED BACKGROUND
+         */
 
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;--mi-scroll-blur:0px;--mi-scroll-dark:0;--mi-scroll-scale:1;--mi-scroll-opacity:1;}';
 
         /*
-         * UPDATED BACKGROUND IMAGE
-         * Scroll blur + scale + opacity
+         * ОНОВЛЕНЕ ЗОБРАЖЕННЯ:
+         * - запас по краях 15px;
+         * - без scale;
+         * - без transform;
+         * - blur змінюється окремо.
          */
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:-12px!important;width:calc(100% + 24px)!important;height:calc(100% + 24px)!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1),filter .18s linear,scale .18s linear!important;filter:blur(var(--mi-scroll-blur,0px)) saturate(1.07) contrast(1.05)!important;scale:var(--mi-scroll-scale,1);will-change:opacity,filter,scale;}';
+        css += '.mi-fixed-background__image{position:absolute!important;inset:-15px!important;width:calc(100% + 30px)!important;height:calc(100% + 30px)!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity 1.6s cubic-bezier(.22,.61,.36,1),filter .18s linear!important;filter:blur(var(--mi-scroll-blur,0px)) saturate(1.07) contrast(1.05)!important;transform:none!important;scale:1!important;will-change:opacity,filter;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
-        css += '.mi-fixed-background__image.visible{opacity:var(--mi-scroll-opacity,1)!important;}';
+        css += '.mi-fixed-background__image.visible{opacity:1!important;}';
 
         /*
-         * ADAPTIVE BACKGROUND CROPPING
+         * BACKGROUND POSITION
          */
 
         css += '.mi-fixed-background__image{object-position:center 35%!important;}';
 
-        css += '@media (max-aspect-ratio:3/5){.mi-fixed-background__image{object-position:center 30%!important;transform-origin:center 35%;}}';
+        css += '@media (max-aspect-ratio:3/5){.mi-fixed-background__image{object-position:center 30%!important;}}';
 
         css += '@media (min-aspect-ratio:3/5) and (max-aspect-ratio:4/5){.mi-fixed-background__image{object-position:center 38%!important;}}';
 
@@ -1793,13 +1736,13 @@
         css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);}';
 
         /*
-         * SCROLL OVERLAY
+         * SCROLL DARK OVERLAY
          */
 
         css += '.mi-fixed-background__scroll-overlay{position:absolute;inset:0;z-index:3;pointer-events:none;background:#000;opacity:var(--mi-scroll-dark,0);transition:opacity .18s linear;}';
 
         /*
-         * CARD BASE
+         * CARD
          */
 
         css += '.full-start-new{position:relative!important;z-index:1!important;isolation:isolate;background:transparent!important;}';
@@ -1821,7 +1764,7 @@
         css += '.full-start-new .full-start-new__right{position:relative!important;z-index:3!important;display:flex!important;flex-direction:column!important;align-items:center!important;gap:' + gap + '!important;padding:0 14px!important;margin-top:-168px!important;background:transparent!important;}';
 
         /*
-         * STUDIO LOGO
+         * STUDIO
          */
 
         css += '.full-start-new .studio-header-brand{' + enter + 'animation-delay:.04s;order:1;width:100%;display:flex;justify-content:center;align-items:center;margin:0 0 2px!important;min-height:24px;}';
@@ -1831,7 +1774,7 @@
         css += '.full-start-new .studio-header-brand img.is-dark-logo{filter:brightness(0) invert(1) drop-shadow(0 2px 7px rgba(0,0,0,.9))!important;}';
 
         /*
-         * DYNAMIC TITLE LOGO
+         * TITLE LOGO
          */
 
         css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;}';
@@ -1891,7 +1834,7 @@
         css += '.full-start-new .full-start__button span{position:relative;z-index:1;font-size:8px!important;line-height:1.2!important;text-transform:uppercase!important;opacity:.8!important;font-weight:650;letter-spacing:.065em;text-shadow:0 1px 5px rgba(0,0,0,.8);}';
 
         /*
-         * THEME: NETFLIX
+         * NETFLIX THEME
          */
 
         css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__right{gap:6px!important;margin-top:-145px!important;padding-left:18px!important;padding-right:18px!important;}';
@@ -1913,7 +1856,7 @@
         css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child span{color:#111!important;text-shadow:none!important;opacity:1!important;}';
 
         /*
-         * THEME: MINIMAL
+         * MINIMAL THEME
          */
 
         css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__right{gap:5px!important;margin-top:-155px!important;}';
@@ -1931,7 +1874,7 @@
         css += '.full-start-new[data-mi-theme="minimal"] .full-start__button{min-height:48px;opacity:.78;}';
 
         /*
-         * THEME: CLASSIC
+         * CLASSIC THEME
          */
 
         css += '.full-start-new[data-mi-theme="classic"] .full-start-new__right{gap:9px!important;margin-top:-130px!important;}';
@@ -1947,7 +1890,7 @@
         css += '.full-start-new[data-mi-theme="classic"] .mi-fixed-background__gradient{opacity:.92;}';
 
         /*
-         * RESPONSIVE HEIGHTS
+         * RESPONSIVE
          */
 
         css += '@media (max-height:700px){.full-start-new .full-start-new__poster{height:56vh!important;height:56dvh!important;min-height:310px;}.full-start-new .full-start-new__right{margin-top:-145px!important;}}';
@@ -1957,10 +1900,6 @@
         css += '@media (max-width:360px){.full-start-new .full-start-new__right{padding-left:9px!important;padding-right:9px!important;}.full-start-new .full-start-new__title img{max-width:88vw!important;}.full-start-new .mi-title-fallback{font-size:23px!important;}.full-start-new .full-start__button span{font-size:7px!important;}}';
 
         css += '}';
-
-        /*
-         * REDUCED MOTION
-         */
 
         css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
 
@@ -2224,18 +2163,17 @@
         );
 
         /*
-         * CINEMATIC SCROLL SETTINGS
+         * SCROLL SETTINGS
          */
 
         add(
             'mobile_interface_scroll_effect',
             'select',
             {
-                cinematic: 'Cinematic — blur + затемнення + зменшення',
+                cinematic: 'Cinematic — blur + затемнення',
                 blur: 'Blur — тільки розмиття',
                 dark: 'Dark — тільки затемнення',
-                zoom: 'Zoom — тільки зменшення',
-                fade: 'Fade — поступове зникнення',
+                fade: 'Soft — легке розмиття + затемнення',
                 off: 'Off — вимкнено'
             },
             'Ефект фону під час прокручування',
