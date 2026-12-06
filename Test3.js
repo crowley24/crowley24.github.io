@@ -1,9 +1,13 @@
+
 (function () {
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.3.4
+     * MOB_INTERFACE 3.3.5
      * 3D CINEMATIC DEPTH
+     * Portrait Poster Background
+     * Blurred Background Fill
+     * Landscape Backdrop Fallback
      * Smooth Progressive Background Loading
      * Flicker-Free Background Transition
      * Dynamic Logo Position
@@ -16,11 +20,12 @@
      * Enhanced 3D Logo Depth
      * Soft Cinematic Glow
      * Perspective Logo Reveal
+     * Fixed Logo Dimensions
      * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V334_READY) return;
-    window.MOB_INTERFACE_V334_READY = true;
+    if (window.MOB_INTERFACE_V335_READY) return;
+    window.MOB_INTERFACE_V335_READY = true;
 
     var started = false;
 
@@ -34,6 +39,7 @@
     var backgroundElement = null;
     var backgroundImage = null;
     var backgroundImageNext = null;
+    var backgroundBlurImage = null;
     var backgroundScrollEffect = null;
     var activeCardElement = null;
 
@@ -44,10 +50,13 @@
     var activeDetailsRequest = null;
 
     var backgroundRequestId = 0;
+    var blurRequestId = 0;
 
     var activeBackdrops = [];
     var slideshowIndex = 0;
     var slideshowLoading = false;
+
+    var currentBackgroundMode = 'landscape';
 
     var settings = [
         { id: 'mobile_interface_animation', value: true },
@@ -163,6 +172,7 @@
 
     function invalidateBackgroundRequests() {
         backgroundRequestId++;
+        blurRequestId++;
     }
 
     function removeFixedBackground() {
@@ -179,12 +189,14 @@
         backgroundElement = null;
         backgroundImage = null;
         backgroundImageNext = null;
+        backgroundBlurImage = null;
         backgroundScrollEffect = null;
         activeCardElement = null;
 
         activeBackdrops = [];
         slideshowIndex = 0;
         slideshowLoading = false;
+        currentBackgroundMode = 'landscape';
     }
 
     function cleanupActiveCard(invalidateToken) {
@@ -384,13 +396,24 @@
         backgroundElement.className = 'mi-fixed-background';
         backgroundElement.setAttribute('aria-hidden', 'true');
 
+        /*
+         * Розмита копія фонового зображення.
+         * Вона заповнює порожні ділянки навколо вертикального постера.
+         */
+
+        backgroundBlurImage = document.createElement('img');
+        backgroundBlurImage.className =
+            'mi-fixed-background__blur';
+
+        backgroundBlurImage.setAttribute('aria-hidden', 'true');
+
         backgroundImage = document.createElement('img');
         backgroundImage.className =
-            'mi-fixed-background__image visible';
+            'mi-fixed-background__image visible mi-landscape';
 
         backgroundImageNext = document.createElement('img');
         backgroundImageNext.className =
-            'mi-fixed-background__image';
+            'mi-fixed-background__image mi-landscape';
 
         backgroundScrollEffect = document.createElement('div');
         backgroundScrollEffect.className =
@@ -409,6 +432,7 @@
         var gradient = document.createElement('div');
         gradient.className = 'mi-fixed-background__gradient';
 
+        backgroundElement.appendChild(backgroundBlurImage);
         backgroundElement.appendChild(backgroundImage);
         backgroundElement.appendChild(backgroundImageNext);
         backgroundElement.appendChild(backgroundScrollEffect);
@@ -422,10 +446,57 @@
     }
 
     /*
-     * FLICKER-FREE BACKGROUND TRANSITION
+     * BLURRED BACKGROUND LAYER
      */
 
-    function setFixedBackground(url, token, callback, finalUrl) {
+    function updateBlurBackground(source, requestId) {
+        if (
+            !backgroundBlurImage ||
+            !source ||
+            !backgroundElement
+        ) return;
+
+        var currentBlurRequest = ++blurRequestId;
+
+        var img = new Image();
+
+        img.onload = function () {
+            if (
+                currentBlurRequest !== blurRequestId ||
+                requestId !== backgroundRequestId ||
+                !backgroundBlurImage ||
+                !backgroundElement ||
+                !document.body.contains(backgroundElement)
+            ) return;
+
+            backgroundBlurImage.src = source;
+            backgroundBlurImage.classList.add('loaded');
+        };
+
+        img.onerror = function () {
+            // Основний фон продовжує працювати незалежно від blur-шару.
+        };
+
+        img.src = source;
+
+        if (img.complete && img.naturalWidth > 0) {
+            img.onload();
+        }
+    }
+
+    /*
+     * FLICKER-FREE BACKGROUND TRANSITION
+     *
+     * mode:
+     * portrait  — вертикальний постер, object-fit: contain
+     * landscape — горизонтальний кадр, object-fit: cover
+     */
+
+    function setFixedBackground(url, token, callback, finalUrl, mode) {
+        mode = mode === 'portrait'
+            ? 'portrait'
+            : 'landscape';
+
         if (
             !url ||
             token !== activeRenderToken ||
@@ -456,6 +527,10 @@
             );
 
             backgroundImageNext.classList.remove('visible');
+            backgroundImageNext.classList.remove(
+                'mi-portrait',
+                'mi-landscape'
+            );
 
             void backgroundImageNext.offsetWidth;
 
@@ -544,11 +619,24 @@
 
             resetNextLayer();
 
+            next.classList.add(
+                mode === 'portrait'
+                    ? 'mi-portrait'
+                    : 'mi-landscape'
+            );
+
             loadAndDecode(next, source, function (loaded) {
                 if (!loaded || !isRequestValid()) {
                     if (done) done(false);
                     return;
                 }
+
+                /*
+                 * Оновлюємо розмитий шар після успішного
+                 * завантаження основного зображення.
+                 */
+
+                updateBlurBackground(source, requestId);
 
                 var transitionFinished = false;
                 var fallbackTimer = null;
@@ -574,6 +662,8 @@
 
                     backgroundImage = next;
                     backgroundImageNext = current;
+
+                    currentBackgroundMode = mode;
 
                     if (done) done(true);
                 }
@@ -786,15 +876,21 @@
 
             slideshowLoading = true;
 
-            setFixedBackground(url, token, function (success) {
-                if (token !== activeRenderToken) return;
+            setFixedBackground(
+                url,
+                token,
+                function (success) {
+                    if (token !== activeRenderToken) return;
 
-                slideshowLoading = false;
+                    slideshowLoading = false;
 
-                if (success) {
-                    slideshowIndex = nextIndex;
-                }
-            });
+                    if (success) {
+                        slideshowIndex = nextIndex;
+                    }
+                },
+                null,
+                'landscape'
+            );
 
         }, interval);
     }
@@ -815,7 +911,13 @@
             );
 
             if (url) {
-                setFixedBackground(url, activeRenderToken);
+                setFixedBackground(
+                    url,
+                    activeRenderToken,
+                    null,
+                    null,
+                    'landscape'
+                );
             }
         }
     }
@@ -1321,6 +1423,89 @@
     }
 
     /*
+     * PORTRAIT POSTER BACKGROUND
+     */
+
+    function getPortraitPosterUrl(movie, quality) {
+        if (!movie || !movie.poster_path) return '';
+
+        return Lampa.TMDB.image(
+            '/t/p/' +
+            (quality || 'w780') +
+            movie.poster_path
+        );
+    }
+
+    function applyPortraitBackground(movie, backdrops, token) {
+        var posterUrl = getPortraitPosterUrl(movie, 'w780');
+
+        if (!posterUrl) {
+            applyLandscapeFallback(backdrops, token);
+            return;
+        }
+
+        var posterFinalUrl = getPortraitPosterUrl(movie, 'w1280');
+
+        setFixedBackground(
+            posterUrl,
+            token,
+            function (success) {
+                if (token !== activeRenderToken) return;
+
+                /*
+                 * Якщо вертикальний постер недоступний,
+                 * використовуємо звичайний горизонтальний фон.
+                 */
+
+                if (!success) {
+                    applyLandscapeFallback(backdrops, token);
+                    return;
+                }
+
+                /*
+                 * Постер залишається основним фоном.
+                 * Слайд-шоу горизонтальних кадрів запускається
+                 * за наявності відповідних зображень.
+                 */
+
+                startPosterSlideshow(backdrops, token);
+            },
+            posterFinalUrl,
+            'portrait'
+        );
+    }
+
+    function applyLandscapeFallback(backdrops, token) {
+        if (
+            !backdrops ||
+            !backdrops.length ||
+            token !== activeRenderToken
+        ) return;
+
+        var previewUrl = getBackdropUrl(
+            backdrops[0],
+            'w780'
+        );
+
+        var finalUrl = getBackdropUrl(
+            backdrops[0],
+            getBackdropQuality()
+        );
+
+        if (!previewUrl) return;
+
+        setFixedBackground(
+            previewUrl,
+            token,
+            null,
+            finalUrl,
+            'landscape'
+        );
+
+        startPosterSlideshow(backdrops, token);
+    }
+
+    /*
      * MOVIE DETAILS
      */
 
@@ -1330,8 +1515,10 @@
         applyTitleLogo(data, movie, $render, token);
         applyStudioLogo(data, movie, $render, token);
 
+        var backdrops = [];
+
         if (data.images && data.images.backdrops) {
-            var backdrops = data.images.backdrops.filter(
+            backdrops = data.images.backdrops.filter(
                 function (item) {
                     return item.aspect_ratio > 1.5 &&
                         (!item.iso_639_1 ||
@@ -1354,27 +1541,20 @@
                 });
 
                 backdrops = backdrops.slice(0, 15);
-
-                var previewUrl = getBackdropUrl(
-                    backdrops[0],
-                    'w780'
-                );
-
-                var finalUrl = getBackdropUrl(
-                    backdrops[0],
-                    getBackdropQuality()
-                );
-
-                setFixedBackground(
-                    previewUrl,
-                    token,
-                    null,
-                    finalUrl
-                );
-
-                startPosterSlideshow(backdrops, token);
             }
         }
+
+        /*
+         * Спочатку пробуємо вертикальний постер.
+         * Якщо його немає або він не завантажився —
+         * переходимо до горизонтального фону.
+         */
+
+        applyPortraitBackground(
+            movie,
+            backdrops,
+            token
+        );
 
         hideDuplicateHeaderMetadata($render);
     }
@@ -1456,6 +1636,23 @@
                         movie.original_title ||
                         movie.original_name ||
                         '');
+                }
+
+                /*
+                 * Якщо запит TMDB не вдався,
+                 * пробуємо використати постер із даних картки.
+                 */
+
+                var posterUrl = getPortraitPosterUrl(movie, 'w780');
+
+                if (posterUrl) {
+                    setFixedBackground(
+                        posterUrl,
+                        token,
+                        null,
+                        null,
+                        'portrait'
+                    );
                 }
             }
         });
@@ -1574,9 +1771,6 @@
 
         /*
          * 3D LOGO REVEAL
-         *
-         * Логотип починає появу трохи позаду площини екрана,
-         * нахиляється та наближається до глядача.
          */
 
         css += '@keyframes miLogoPremiumReveal{0%{opacity:0;transform:perspective(700px) translate3d(0,22px,-75px) rotateX(19deg) rotateY(-5deg) scale(.84);filter:blur(5px) brightness(.72) drop-shadow(0 2px 5px rgba(0,0,0,.5));}55%{opacity:1;transform:perspective(700px) translate3d(0,-3px,28px) rotateX(-3deg) rotateY(1deg) scale(1.035);filter:blur(0) brightness(1.12) drop-shadow(0 8px 13px rgba(0,0,0,.75)) drop-shadow(0 0 12px rgba(255,255,255,.2));}78%{transform:perspective(700px) translate3d(0,1px,18px) rotateX(1deg) scale(.995);}100%{opacity:1;transform:perspective(700px) translate3d(0,0,24px) rotateX(0) rotateY(0) scale(1);filter:blur(0) brightness(1) drop-shadow(0 9px 16px rgba(0,0,0,.9)) drop-shadow(0 0 7px rgba(255,255,255,.18)) drop-shadow(0 0 20px rgba(255,255,255,.09));}}';
@@ -1590,10 +1784,22 @@
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
 
         /*
-         * BACKGROUND IMAGES
+         * BLURRED FILL LAYER
          */
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .55s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
+        css += '.mi-fixed-background__blur{position:absolute!important;inset:-7%!important;width:114%!important;height:114%!important;object-fit:cover!important;object-position:center center!important;opacity:0!important;transform:scale(1.08);filter:blur(25px) brightness(.43) saturate(1.15)!important;transition:opacity .65s ease!important;will-change:opacity;z-index:0!important;}';
+
+        css += '.mi-fixed-background__blur.loaded{opacity:.95!important;}';
+
+        /*
+         * MAIN BACKGROUND IMAGES
+         */
+
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .55s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;backface-visibility:hidden;-webkit-backface-visibility:hidden;z-index:1!important;}';
+
+        css += '.mi-fixed-background__image.mi-portrait{object-fit:contain!important;object-position:center center!important;transform-origin:center center!important;}';
+
+        css += '.mi-fixed-background__image.mi-landscape{object-fit:cover!important;object-position:center 35%!important;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
@@ -1603,29 +1809,29 @@
          * SCROLL EFFECT OVERLAY
          */
 
-        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:1!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;-webkit-backdrop-filter:blur(var(--mi-scroll-blur,0px));backdrop-filter:blur(var(--mi-scroll-blur,0px));}';
+        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:2!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;-webkit-backdrop-filter:blur(var(--mi-scroll-blur,0px));backdrop-filter:blur(var(--mi-scroll-blur,0px));}';
 
         /*
-         * ADAPTIVE BACKGROUND CROPPING
+         * ADAPTIVE LANDSCAPE BACKGROUND CROPPING
          */
 
-        css += '.mi-fixed-background__image{object-position:center 35%!important;}';
+        css += '.mi-fixed-background__image.mi-landscape{object-position:center 35%!important;}';
 
-        css += '@media (max-aspect-ratio:3/5){.mi-fixed-background__image{object-position:center 30%!important;transform-origin:center 35%;}}';
+        css += '@media (max-aspect-ratio:3/5){.mi-fixed-background__image.mi-landscape{object-position:center 30%!important;transform-origin:center 35%;}}';
 
-        css += '@media (min-aspect-ratio:3/5) and (max-aspect-ratio:4/5){.mi-fixed-background__image{object-position:center 38%!important;}}';
+        css += '@media (min-aspect-ratio:3/5) and (max-aspect-ratio:4/5){.mi-fixed-background__image.mi-landscape{object-position:center 38%!important;}}';
 
-        css += '@media (min-aspect-ratio:4/5) and (max-aspect-ratio:1/1){.mi-fixed-background__image{object-position:center 42%!important;}}';
+        css += '@media (min-aspect-ratio:4/5) and (max-aspect-ratio:1/1){.mi-fixed-background__image.mi-landscape{object-position:center 42%!important;}}';
 
-        css += '@media (min-aspect-ratio:1/1){.mi-fixed-background__image{object-position:center center!important;}}';
+        css += '@media (min-aspect-ratio:1/1){.mi-fixed-background__image.mi-landscape{object-position:center center!important;}}';
 
-        css += '@media (min-width:430px) and (max-width:600px){.mi-fixed-background__image{object-position:center 40%!important;}}';
+        css += '@media (min-width:430px) and (max-width:600px){.mi-fixed-background__image.mi-landscape{object-position:center 40%!important;}}';
 
         /*
          * GRADIENT
          */
 
-        css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);}';
+        css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:3;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);}';
 
         /*
          * CARD BASE
@@ -1667,16 +1873,17 @@
          * DYNAMIC TITLE LOGO
          */
 
-        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;perspective:700px;-webkit-perspective:700px;transform-style:preserve-3d;-webkit-transform-style:preserve-3d;backface-visibility:visible;-webkit-backface-visibility:visible;}';
+        css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;max-width:100%!important;min-width:0!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;perspective:700px;-webkit-perspective:700px;transform-style:preserve-3d;-webkit-transform-style:preserve-3d;backface-visibility:visible;-webkit-backface-visibility:visible;box-sizing:border-box!important;}';
 
         /*
-         * 3D LOGO LAYER
+         * FIXED LOGO DIMENSIONS
          *
-         * Кілька тіней створюють імітацію товщини,
-         * а світлі ореоли додають м'яке підсвічування.
+         * Обмежуємо одночасно ширину та висоту.
+         * Це не дозволяє широким логотипам розтягуватися
+         * майже на всю ширину дисплея.
          */
 
-        css += '.full-start-new .full-start-new__title img{display:block;height:auto!important;max-height:' + logoHeight + 'px!important;width:auto!important;max-width:90vw!important;object-fit:contain!important;margin:0 auto!important;transform:perspective(700px) translateZ(24px);transform-style:preserve-3d;-webkit-transform-style:preserve-3d;transform-origin:center center;backface-visibility:hidden;-webkit-backface-visibility:hidden;will-change:transform,filter,opacity;filter:drop-shadow(0 2px 1px rgba(255,255,255,.12)) drop-shadow(0 4px 2px rgba(0,0,0,.7)) drop-shadow(0 8px 12px rgba(0,0,0,.85)) drop-shadow(0 0 7px rgba(255,255,255,.18)) drop-shadow(0 0 20px rgba(255,255,255,.09));}';
+        css += '.full-start-new .full-start-new__title img{display:block!important;width:auto!important;height:auto!important;min-width:0!important;max-width:82vw!important;max-height:' + logoHeight + 'px!important;object-fit:contain!important;object-position:center center!important;margin:0 auto!important;flex:0 1 auto!important;box-sizing:border-box!important;transform:perspective(700px) translateZ(24px);transform-style:preserve-3d;-webkit-transform-style:preserve-3d;transform-origin:center center;backface-visibility:hidden;-webkit-backface-visibility:hidden;will-change:transform,filter,opacity;filter:drop-shadow(0 2px 1px rgba(255,255,255,.12)) drop-shadow(0 4px 2px rgba(0,0,0,.7)) drop-shadow(0 8px 12px rgba(0,0,0,.85)) drop-shadow(0 0 7px rgba(255,255,255,.18)) drop-shadow(0 0 20px rgba(255,255,255,.09));}';
 
         /*
          * 3D REVEAL
@@ -1686,11 +1893,11 @@
 
         css += '.full-start-new .full-start-new__title.mi-logo-wide{min-height:76px;margin-top:7px!important;margin-bottom:1px!important;}';
 
-        css += '.full-start-new .full-start-new__title.mi-logo-wide img{max-width:94vw!important;max-height:' + logoHeight + 'px!important;}';
+        css += '.full-start-new .full-start-new__title.mi-logo-wide img{max-width:86vw!important;max-height:' + logoHeight + 'px!important;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-tall{min-height:105px;margin-top:-8px!important;margin-bottom:0!important;}';
 
-        css += '.full-start-new .full-start-new__title.mi-logo-tall img{max-height:calc(' + logoHeight + 'px * 1.18)!important;max-width:68vw!important;}';
+        css += '.full-start-new .full-start-new__title.mi-logo-tall img{max-height:calc(' + logoHeight + 'px * 1.18)!important;max-width:60vw!important;}';
 
         css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
 
@@ -1750,7 +1957,7 @@
 
         css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__title{min-height:58px;margin-top:0!important;}';
 
-        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__title img{max-width:84vw!important;max-height:' + Math.min(parseInt(logoHeight, 10) || 125, 145) + 'px!important;}';
+        css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__title img{max-width:82vw!important;max-height:' + Math.min(parseInt(logoHeight, 10) || 125, 145) + 'px!important;}';
 
         css += '.full-start-new[data-mi-theme="netflix"] .plugin-meta-row{margin-top:7px!important;gap:6px 8px;font-size:calc(' + ratingSize + ' * 2.35);}';
 
@@ -1772,7 +1979,7 @@
 
         css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title{min-height:54px;}';
 
-        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title img{max-height:calc(' + logoHeight + 'px * .85)!important;filter:drop-shadow(0 3px 10px rgba(0,0,0,.8)) drop-shadow(0 0 5px rgba(255,255,255,.13)) drop-shadow(0 0 12px rgba(255,255,255,.07));}';
+        css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title img{max-height:calc(' + logoHeight + 'px * .85)!important;max-width:78vw!important;filter:drop-shadow(0 3px 10px rgba(0,0,0,.8)) drop-shadow(0 0 5px rgba(255,255,255,.13)) drop-shadow(0 0 12px rgba(255,255,255,.07));}';
 
         css += '.full-start-new[data-mi-theme="minimal"] .studio-header-brand img{max-height:19px!important;opacity:.82;}';
 
@@ -1790,7 +1997,7 @@
 
         css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title{min-height:65px;}';
 
-        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title img{max-height:' + logoHeight + 'px!important;max-width:86vw!important;}';
+        css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title img{max-height:' + logoHeight + 'px!important;max-width:82vw!important;}';
 
         css += '.full-start-new[data-mi-theme="classic"] .full-start-new__buttons{justify-content:center!important;gap:9px!important;}';
 
@@ -1806,7 +2013,7 @@
 
         css += '@media (min-height:850px) and (max-width:600px){.full-start-new .full-start-new__poster{height:65vh!important;height:65dvh!important;min-height:440px;}.full-start-new .full-start-new__right{margin-top:-180px!important;}}';
 
-        css += '@media (max-width:360px){.full-start-new .full-start-new__right{padding-left:9px!important;padding-right:9px!important;}.full-start-new .full-start-new__title img{max-width:88vw!important;}.full-start-new .mi-title-fallback{font-size:23px!important;}.full-start-new .full-start__button span{font-size:7px!important;}}';
+        css += '@media (max-width:360px){.full-start-new .full-start-new__right{padding-left:9px!important;padding-right:9px!important;}.full-start-new .full-start-new__title img{max-width:82vw!important;}.full-start-new .mi-title-fallback{font-size:23px!important;}.full-start-new .full-start__button span{font-size:7px!important;}}';
 
         css += '}';
 
@@ -2094,7 +2301,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.3.4 3D Cinematic Depth initialized'
+            '[MOB_INTERFACE] 3.3.5 Portrait Poster Background initialized'
         );
     }
 
