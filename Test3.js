@@ -1,10 +1,12 @@
+
 (function () {
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.3.7
+     * MOB_INTERFACE 3.3.8
      * 3D CINEMATIC DEPTH
      * TMDB Language-Free Poster Priority
+     * Portrait Poster Slideshow
      * Fullscreen Portrait Poster — COVER
      * Single Background Image — No Duplicate
      * No Landscape Backdrop Replacement
@@ -24,8 +26,8 @@
      * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V337_READY) return;
-    window.MOB_INTERFACE_V337_READY = true;
+    if (window.MOB_INTERFACE_V338_READY) return;
+    window.MOB_INTERFACE_V338_READY = true;
 
     var started = false;
 
@@ -382,8 +384,8 @@
     /*
      * FIXED BACKGROUND
      *
-     * Тільки два шари для плавного переходу
-     * між зображеннями.
+     * Два шари для плавного переходу
+     * між постерами слайд-шоу.
      *
      * Жодного дубльованого або розмитого постера.
      */
@@ -608,6 +610,8 @@
 
                     currentBackgroundMode = mode;
 
+                    updateBackgroundAnimation();
+
                     if (done) done(true);
                 }
 
@@ -760,10 +764,10 @@
     }
 
     /*
-     * SLIDESHOW
+     * POSTER SLIDESHOW
      *
-     * Функції залишені для сумісності з налаштуваннями.
-     * Автоматична заміна основного постера вимкнена.
+     * Only vertical language-free TMDB posters.
+     * Smooth transition between poster images.
      */
 
     function getBackdropUrl(item, quality) {
@@ -780,13 +784,70 @@
         stopSlideshow();
 
         activeBackdrops = items || [];
-        slideshowIndex = 0;
 
         updateBackgroundAnimation();
 
-        // Не запускаємо slideshow:
-        // основний вертикальний постер має залишатися на екрані.
-        return;
+        if (
+            !Lampa.Storage.get('mobile_interface_slideshow') ||
+            activeBackdrops.length < 2 ||
+            token !== activeRenderToken
+        ) return;
+
+        slideshowLoading = false;
+
+        slideshowTimer = setInterval(function () {
+            if (
+                token !== activeRenderToken ||
+                !backgroundElement ||
+                !document.body.contains(backgroundElement)
+            ) {
+                stopSlideshow();
+                return;
+            }
+
+            if (slideshowLoading) return;
+
+            slideshowLoading = true;
+
+            var nextIndex = (
+                slideshowIndex + 1
+            ) % activeBackdrops.length;
+
+            var poster = activeBackdrops[nextIndex];
+
+            var previewUrl = getBackdropUrl(
+                poster,
+                'w780'
+            );
+
+            var finalUrl = getBackdropUrl(
+                poster,
+                getBackdropQuality()
+            );
+
+            if (!previewUrl) {
+                slideshowLoading = false;
+                return;
+            }
+
+            setFixedBackground(
+                previewUrl,
+                token,
+                function (success) {
+                    slideshowLoading = false;
+
+                    if (
+                        !success ||
+                        token !== activeRenderToken
+                    ) return;
+
+                    slideshowIndex = nextIndex;
+                },
+                finalUrl,
+                'portrait'
+            );
+
+        }, getSlideshowInterval());
     }
 
     function restartActiveSlideshow() {
@@ -794,9 +855,17 @@
 
         updateBackgroundAnimation();
 
-        // Зміна налаштувань slideshow не повинна
-        // замінювати основний вертикальний постер.
-        stopSlideshow();
+        if (!Lampa.Storage.get('mobile_interface_slideshow')) {
+            stopSlideshow();
+            return;
+        }
+
+        if (activeBackdrops.length > 1) {
+            startPosterSlideshow(
+                activeBackdrops,
+                activeRenderToken
+            );
+        }
     }
 
     /*
@@ -1306,6 +1375,7 @@
      * 1. TMDB posters with iso_639_1 === null
      * 2. Standard poster from movie.poster_path
      *
+     * Slideshow only uses language-free portrait posters.
      * No duplicate poster.
      * No blurred background.
      * No landscape backdrop replacement.
@@ -1322,8 +1392,9 @@
     }
 
     /*
-     * Вибираємо найкращий безмовний постер.
-     * null — відсутність мовної позначки в TMDB.
+     * Вибираємо всі придатні безмовні вертикальні постери.
+     * Порядок сортування — рейтинг, кількість голосів
+     * та близькість пропорцій до класичного формату 2:3.
      */
 
     function chooseLanguageFreePoster(data) {
@@ -1333,7 +1404,7 @@
                 ? data.images.posters
                 : [];
 
-        if (!posters.length) return null;
+        if (!posters.length) return [];
 
         var candidates = posters.filter(function (item) {
             if (
@@ -1342,31 +1413,35 @@
                 item.iso_639_1 !== null
             ) return false;
 
-            /*
-             * Відбираємо саме портретні зображення.
-             */
-
             var ratio = item.aspect_ratio || 0;
 
             return ratio >= 0.48 && ratio <= 0.85;
         });
 
-        if (!candidates.length) return null;
-
         candidates.sort(function (a, b) {
+            var ratioA = a.aspect_ratio || 0;
+            var ratioB = b.aspect_ratio || 0;
+
             var ratingA = a.vote_average || 0;
             var ratingB = b.vote_average || 0;
 
             var votesA = a.vote_count || 0;
             var votesB = b.vote_count || 0;
 
-            var scoreA = ratingA * 10 + Math.log(votesA + 1);
-            var scoreB = ratingB * 10 + Math.log(votesB + 1);
+            var scoreA =
+                ratingA * 10 +
+                Math.log(votesA + 1) -
+                Math.abs(ratioA - 0.667) * 5;
+
+            var scoreB =
+                ratingB * 10 +
+                Math.log(votesB + 1) -
+                Math.abs(ratioB - 0.667) * 5;
 
             return scoreB - scoreA;
         });
 
-        return candidates[0];
+        return candidates;
     }
 
     /*
@@ -1384,13 +1459,13 @@
     }
 
     /*
-     * Завантаження одного основного портретного постера.
+     * Завантаження першого постера та запуск слайд-шоу.
      */
 
     function applyPortraitPosterUrl(
         posterPreviewUrl,
         posterFinalUrl,
-        backdrops,
+        posters,
         token
     ) {
         if (!posterPreviewUrl) return;
@@ -1403,12 +1478,14 @@
 
                 if (!success) return;
 
-                /*
-                 * Основний постер залишається на екрані.
-                 * Автоматична зміна фону вимкнена.
-                 */
-
-                stopSlideshow();
+                if (posters && posters.length > 1) {
+                    startPosterSlideshow(
+                        posters,
+                        token
+                    );
+                } else {
+                    stopSlideshow();
+                }
             },
             posterFinalUrl,
             'portrait'
@@ -1416,35 +1493,40 @@
     }
 
     /*
-     * Пріоритетний вибір фонового постера:
-     * безмовний TMDB → звичайний постер картки.
+     * Пріоритет:
+     * безмовний вертикальний постер TMDB →
+     * звичайний постер картки.
      *
-     * Горизонтальний backdrop не використовується.
+     * Горизонтальні backdrops не використовуються.
      */
 
     function applyPortraitBackground(data, movie, backdrops, token) {
         /*
-         * 1. Спочатку шукаємо постер без мовної позначки.
+         * 1. Шукаємо всі безмовні вертикальні постери.
          */
 
-        var languageFreePoster = chooseLanguageFreePoster(data);
+        var languageFreePosters = chooseLanguageFreePoster(data);
 
-        if (languageFreePoster) {
+        if (languageFreePosters.length) {
+            var firstPoster = languageFreePosters[0];
+
             var freePreview = getTmdbPosterUrl(
-                languageFreePoster,
+                firstPoster,
                 'w780'
             );
 
             var freeFinal = getTmdbPosterUrl(
-                languageFreePoster,
-                'w1280'
+                firstPoster,
+                getBackdropQuality()
             );
 
             if (freePreview) {
+                slideshowIndex = 0;
+
                 applyPortraitPosterUrl(
                     freePreview,
                     freeFinal,
-                    backdrops,
+                    languageFreePosters,
                     token
                 );
 
@@ -1453,8 +1535,9 @@
         }
 
         /*
-         * 2. Якщо безмовного постера немає,
+         * 2. Якщо безмовних постерів немає,
          * використовуємо стандартний poster_path картки.
+         * Слайд-шоу в цьому випадку не запускається.
          */
 
         var standardPreview = getPortraitPosterUrl(
@@ -1464,14 +1547,16 @@
 
         var standardFinal = getPortraitPosterUrl(
             movie,
-            'w1280'
+            getBackdropQuality()
         );
 
         if (standardPreview) {
+            stopSlideshow();
+
             applyPortraitPosterUrl(
                 standardPreview,
                 standardFinal,
-                backdrops,
+                [],
                 token
             );
         }
@@ -1517,7 +1602,7 @@
         }
 
         /*
-         * Безмовний постер має найвищий пріоритет.
+         * Використовуємо тільки вертикальні безмовні постери.
          */
 
         applyPortraitBackground(
@@ -1615,7 +1700,7 @@
                  */
 
                 var posterUrl = getPortraitPosterUrl(movie, 'w780');
-                var posterFinal = getPortraitPosterUrl(movie, 'w1280');
+                var posterFinal = getPortraitPosterUrl(movie, getBackdropQuality());
 
                 if (posterUrl) {
                     setFixedBackground(
@@ -1758,8 +1843,9 @@
         /*
          * MAIN BACKGROUND IMAGES
          *
-         * Один основний постер.
-         * Заповнення всього екрана.
+         * Два img потрібні тільки для плавного
+         * переходу між різними постерами.
+         * Жодного дублювання одного постера.
          */
 
         css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .55s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;backface-visibility:hidden;-webkit-backface-visibility:hidden;z-index:1!important;}';
@@ -2151,7 +2237,7 @@
             'mobile_interface_slideshow',
             'trigger',
             null,
-            'Автозміна фонових кадрів',
+            'Автозміна вертикальних постерів',
             restartActiveSlideshow
         );
 
@@ -2163,7 +2249,7 @@
                 '15000': '15 сек',
                 '20000': '20 сек'
             },
-            'Інтервал зміни фону',
+            'Інтервал зміни постера',
             restartActiveSlideshow
         );
 
@@ -2176,7 +2262,7 @@
                 w1280: '1280 px — висока',
                 original: 'Original — максимальна'
             },
-            'Якість фонового зображення',
+            'Якість постерів слайд-шоу',
             restartActiveSlideshow
         );
 
@@ -2264,7 +2350,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.3.7 Fullscreen Language-Free Poster initialized'
+            '[MOB_INTERFACE] 3.3.8 Portrait Poster Slideshow initialized'
         );
     }
 
