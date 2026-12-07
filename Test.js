@@ -13,7 +13,7 @@
      * Dynamic Logo Position
      * Multiple Card Themes
      * Fixed Cinematic Background
-     * Scroll Darkening Overlay
+     * Scroll Darkening, Desaturation & Shift Overlay
      * Background & Title Logo Quality Settings
      * Enhanced 3D Logo Depth
      * Soft Cinematic Glow
@@ -48,7 +48,7 @@
     var activeCardElement = null;
 
     var scrollEffectFrame = null;
-    var lastScrollDark = -1;
+    var lastScrollProgress = -1;
 
     var domObserver = null;
     var observedParent = null;
@@ -227,7 +227,7 @@
         activeCardElement = null;
         currentMovie = null;
         currentRender = null;
-        lastScrollDark = -1;
+        lastScrollProgress = -1;
 
         activeBackdrops = [];
         slideshowIndex = 0;
@@ -291,6 +291,32 @@
         return total;
     }
 
+    function applyScrollVariables(progress) {
+        if (!backgroundScrollEffect) return;
+
+        var dark = (progress * 0.62).toFixed(3);
+        var sat = (1.07 - progress * 0.22).toFixed(3);
+        var bright = (1 - progress * 0.22).toFixed(3);
+        var shiftY = (-progress * 28).toFixed(1) + 'px';
+
+        backgroundScrollEffect.style.setProperty(
+            '--mi-scroll-dark',
+            dark
+        );
+        backgroundScrollEffect.style.setProperty(
+            '--mi-scroll-sat',
+            sat
+        );
+        backgroundScrollEffect.style.setProperty(
+            '--mi-scroll-bright',
+            bright
+        );
+        backgroundScrollEffect.style.setProperty(
+            '--mi-scroll-y',
+            shiftY
+        );
+    }
+
     function updateScrollEffect() {
         if (
             !backgroundElement ||
@@ -309,25 +335,20 @@
 
             var scrollTop = getActiveCardScrollTop();
 
-            var progress = Math.max(
+            var rawProgress = Math.max(
                 0,
                 Math.min(1, scrollTop / 550)
             );
 
-            progress = progress * progress * (3 - 2 * progress);
+            var eased = rawProgress * rawProgress * (3 - 2 * rawProgress);
+            var rounded = Number(eased.toFixed(3));
 
-            var darkNum = Number((progress * 0.45).toFixed(3));
-
-            if (Math.abs(darkNum - lastScrollDark) < 0.005) {
+            if (Math.abs(rounded - lastScrollProgress) < 0.005) {
                 return;
             }
 
-            lastScrollDark = darkNum;
-
-            backgroundScrollEffect.style.setProperty(
-                '--mi-scroll-dark',
-                String(darkNum)
-            );
+            lastScrollProgress = rounded;
+            applyScrollVariables(rounded);
         });
     }
 
@@ -339,7 +360,7 @@
             !backgroundScrollEffect
         ) return;
 
-        lastScrollDark = -1;
+        lastScrollProgress = -1;
 
         window.addEventListener(
             'scroll',
@@ -437,10 +458,7 @@
         backgroundScrollEffect.className =
             'mi-fixed-background__scroll-effect';
 
-        backgroundScrollEffect.style.setProperty(
-            '--mi-scroll-dark',
-            '0'
-        );
+        applyScrollVariables(0);
 
         var gradient = document.createElement('div');
         gradient.className = 'mi-fixed-background__gradient';
@@ -1807,7 +1825,7 @@
 
         css += '.mi-fixed-background__image.visible{opacity:1!important;}';
 
-        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:2!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;will-change:background-color;}';
+        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:-28px 0!important;width:100%!important;height:calc(100% + 56px)!important;z-index:2!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;filter:saturate(var(--mi-scroll-sat,1.07)) brightness(var(--mi-scroll-bright,1))!important;transform:translate3d(0,var(--mi-scroll-y,0px),0)!important;will-change:transform,background-color,filter;}';
 
         css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:3;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);}';
 
