@@ -13,7 +13,7 @@
      * Dynamic Logo Position
      * Multiple Card Themes
      * Fixed Cinematic Background
-     * Scroll Darkening, Desaturation & Shift Overlay
+     * Scroll Darkening, Desaturation & Parallax Shift
      * Background & Title Logo Quality Settings
      * Enhanced 3D Logo Depth
      * Soft Cinematic Glow
@@ -292,29 +292,39 @@
     }
 
     function applyScrollVariables(progress) {
-        if (!backgroundScrollEffect) return;
-
         var dark = (progress * 0.62).toFixed(3);
         var sat = (1.07 - progress * 0.22).toFixed(3);
         var bright = (1 - progress * 0.22).toFixed(3);
-        var shiftY = (-progress * 28).toFixed(1) + 'px';
+        var shiftY = (-progress * 45).toFixed(1) + 'px';
 
-        backgroundScrollEffect.style.setProperty(
-            '--mi-scroll-dark',
-            dark
-        );
-        backgroundScrollEffect.style.setProperty(
-            '--mi-scroll-sat',
-            sat
-        );
-        backgroundScrollEffect.style.setProperty(
-            '--mi-scroll-bright',
-            bright
-        );
-        backgroundScrollEffect.style.setProperty(
-            '--mi-scroll-y',
-            shiftY
-        );
+        if (backgroundScrollEffect) {
+            backgroundScrollEffect.style.setProperty(
+                '--mi-scroll-dark',
+                dark
+            );
+            backgroundScrollEffect.style.setProperty(
+                '--mi-scroll-sat',
+                sat
+            );
+            backgroundScrollEffect.style.setProperty(
+                '--mi-scroll-bright',
+                bright
+            );
+        }
+
+        if (backgroundImage) {
+            backgroundImage.style.setProperty(
+                '--mi-scroll-y',
+                shiftY
+            );
+        }
+
+        if (backgroundImageNext) {
+            backgroundImageNext.style.setProperty(
+                '--mi-scroll-y',
+                shiftY
+            );
+        }
     }
 
     function updateScrollEffect() {
@@ -458,8 +468,6 @@
         backgroundScrollEffect.className =
             'mi-fixed-background__scroll-effect';
 
-        applyScrollVariables(0);
-
         var gradient = document.createElement('div');
         gradient.className = 'mi-fixed-background__gradient';
 
@@ -470,6 +478,7 @@
 
         document.body.appendChild(backgroundElement);
 
+        applyScrollVariables(0);
         syncDomObserverTarget();
         updateBackgroundAnimation();
         startScrollEffect();
@@ -1799,7 +1808,7 @@
 
         var css = '';
 
-        css += '@keyframes kenBurnsEffect{0%{transform:scale(1)}50%{transform:scale(1.075)}100%{transform:scale(1)}}';
+        css += '@keyframes kenBurnsEffect{0%{transform:translate3d(0,var(--mi-scroll-y,0px),0) scale(1.06)}50%{transform:translate3d(0,var(--mi-scroll-y,0px),0) scale(1.13)}100%{transform:translate3d(0,var(--mi-scroll-y,0px),0) scale(1.06)}}';
 
         css += '@keyframes anim_fluid{0%{opacity:0;transform:translate3d(0,22px,0) scale(.97);filter:blur(7px)}100%{opacity:1;transform:none;filter:blur(0)}}';
 
@@ -1817,7 +1826,7 @@
 
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .55s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;backface-visibility:hidden;z-index:1!important;}';
+        css += '.mi-fixed-background__image{position:absolute!important;inset:-32px 0!important;width:100%!important;height:calc(100% + 64px)!important;object-fit:cover!important;object-position:center center!important;opacity:0;transform:translate3d(0,var(--mi-scroll-y,0px),0) scale(1.06);transition:opacity .55s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity,transform;backface-visibility:hidden;z-index:1!important;}';
 
         css += '.mi-fixed-background__image.mi-portrait{object-fit:cover!important;object-position:center center!important;transform-origin:center center!important;}';
 
@@ -1825,7 +1834,7 @@
 
         css += '.mi-fixed-background__image.visible{opacity:1!important;}';
 
-        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:-28px 0!important;width:100%!important;height:calc(100% + 56px)!important;z-index:2!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;filter:saturate(var(--mi-scroll-sat,1.07)) brightness(var(--mi-scroll-bright,1))!important;transform:translate3d(0,var(--mi-scroll-y,0px),0)!important;will-change:transform,background-color,filter;}';
+        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:2!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;filter:saturate(var(--mi-scroll-sat,1.07)) brightness(var(--mi-scroll-bright,1))!important;will-change:background-color,filter;}';
 
         css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:3;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);}';
 
