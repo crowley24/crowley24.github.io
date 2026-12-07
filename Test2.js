@@ -1,20 +1,26 @@
+
 (function () {
     'use strict';
 
     /*
-     * MOB_INTERFACE 3.3.8 (OPTIMIZED)
+     * MOB_INTERFACE 3.3.9
      * 3D CINEMATIC DEPTH
      * TMDB Language-Free Poster Priority
      * Portrait Poster Slideshow
      * Fullscreen Portrait Poster — COVER
      * Single Background Image — No Duplicate
+     * No Landscape Backdrop Replacement
      * Smooth Progressive Background Loading
      * Flicker-Free Background Transition
      * Dynamic Logo Position
+     * Adaptive Background
      * Multiple Card Themes
      * Fixed Cinematic Background
-     * Scroll Darkening Overlay
+     * Scroll Blur & Darkening Overlay
+     * Cinematic Background Parallax
+     * Independent Parallax & Ken Burns Transforms
      * Background & Title Logo Quality Settings
+     * Delayed Text Fallback — Logo First
      * Enhanced 3D Logo Depth
      * Soft Cinematic Glow
      * Perspective Logo Reveal
@@ -22,8 +28,8 @@
      * Lampa Mobile
      */
 
-    if (window.MOB_INTERFACE_V338_READY) return;
-    window.MOB_INTERFACE_V338_READY = true;
+    if (window.MOB_INTERFACE_V339_READY) return;
+    window.MOB_INTERFACE_V339_READY = true;
 
     var started = false;
 
@@ -43,7 +49,7 @@
     var scrollEffectFrame = null;
 
     var domObserver = null;
-    var cleanupTimer = null;
+    var cleanupFrame = null;
     var activeDetailsRequest = null;
 
     var backgroundRequestId = 0;
@@ -51,6 +57,16 @@
     var activeBackdrops = [];
     var slideshowIndex = 0;
     var slideshowLoading = false;
+
+    var currentBackgroundMode = 'portrait';
+
+    /*
+     * PARALLAX SETTINGS
+     */
+
+    var PARALLAX_MAX_OFFSET = 90;
+    var PARALLAX_MAX_SCALE = 1.08;
+    var PARALLAX_SCROLL_DISTANCE = 550;
 
     var settings = [
         { id: 'mobile_interface_animation', value: true },
@@ -154,13 +170,6 @@
         }
     }
 
-    function clearCleanupTimer() {
-        if (cleanupTimer) {
-            clearTimeout(cleanupTimer);
-            cleanupTimer = null;
-        }
-    }
-
     function abortDetailsRequest() {
         if (activeDetailsRequest) {
             try {
@@ -179,7 +188,6 @@
         stopSlideshow();
         stopActivityCheck();
         stopScrollEffect();
-        clearCleanupTimer();
 
         invalidateBackgroundRequests();
 
@@ -196,6 +204,7 @@
         activeBackdrops = [];
         slideshowIndex = 0;
         slideshowLoading = false;
+        currentBackgroundMode = 'portrait';
     }
 
     function cleanupActiveCard(invalidateToken) {
@@ -208,14 +217,13 @@
         stopSlideshow();
         stopActivityCheck();
         stopScrollEffect();
-        clearCleanupTimer();
         abortDetailsRequest();
 
         removeFixedBackground();
     }
 
     /*
-     * SCROLL EFFECT
+     * SCROLL EFFECT + CINEMATIC PARALLAX
      */
 
     function getActiveCardScrollTop() {
@@ -271,18 +279,87 @@
 
             var scrollTop = getActiveCardScrollTop();
 
+            /*
+             * Загальний прогрес прокручування.
+             */
+
             var progress = Math.max(
                 0,
-                Math.min(1, scrollTop / 550)
+                Math.min(
+                    1,
+                    scrollTop / PARALLAX_SCROLL_DISTANCE
+                )
             );
+
+            /*
+             * Плавна крива без різкого початку та завершення.
+             */
 
             progress = progress * progress * (3 - 2 * progress);
 
-            var dark = (progress * 0.45).toFixed(3);
+            /*
+             * BLUR
+             */
+
+            var blur = (progress * 7).toFixed(2);
+
+            /*
+             * DARKENING
+             */
+
+            var dark = (progress * 0.42).toFixed(3);
+
+            /*
+             * PARALLAX
+             *
+             * Фонове зображення рухається вгору.
+             * Максимальне зміщення — 90 px.
+             */
+
+            var parallaxY = (
+                progress * PARALLAX_MAX_OFFSET * -1
+            ).toFixed(2);
+
+            /*
+             * SCALE
+             *
+             * Додаткове збільшення компенсує
+             * зміщення зображення та запобігає
+             * появі порожніх смуг по краях.
+             */
+
+            var parallaxScale = (
+                1 + progress * (PARALLAX_MAX_SCALE - 1)
+            ).toFixed(4);
+
+            /*
+             * Overlay: blur + darkening.
+             */
+
+            backgroundScrollEffect.style.setProperty(
+                '--mi-scroll-blur',
+                blur + 'px'
+            );
 
             backgroundScrollEffect.style.setProperty(
                 '--mi-scroll-dark',
                 dark
+            );
+
+            /*
+             * Паралакс задається на батьківському
+             * контейнері та успадковується обома
+             * шарами фонового зображення.
+             */
+
+            backgroundElement.style.setProperty(
+                '--mi-parallax-y',
+                parallaxY + 'px'
+            );
+
+            backgroundElement.style.setProperty(
+                '--mi-parallax-scale',
+                parallaxScale
             );
         });
     }
@@ -366,8 +443,24 @@
         });
     }
 
+    function restartImageAnimation(img) {
+        if (!img) return;
+
+        img.classList.remove('mi-kenburns');
+
+        if (Lampa.Storage.get('mobile_interface_animation')) {
+            void img.offsetWidth;
+            img.classList.add('mi-kenburns');
+        }
+    }
+
     /*
      * FIXED BACKGROUND
+     *
+     * Два шари для плавного переходу
+     * між постерами слайд-шоу.
+     *
+     * Жодного дубльованого або розмитого постера.
      */
 
     function createFixedBackground(cardElement) {
@@ -378,6 +471,20 @@
         backgroundElement = document.createElement('div');
         backgroundElement.className = 'mi-fixed-background';
         backgroundElement.setAttribute('aria-hidden', 'true');
+
+        /*
+         * Початкові параметри паралаксу.
+         */
+
+        backgroundElement.style.setProperty(
+            '--mi-parallax-y',
+            '0px'
+        );
+
+        backgroundElement.style.setProperty(
+            '--mi-parallax-scale',
+            '1'
+        );
 
         backgroundImage = document.createElement('img');
         backgroundImage.className =
@@ -390,6 +497,11 @@
         backgroundScrollEffect = document.createElement('div');
         backgroundScrollEffect.className =
             'mi-fixed-background__scroll-effect';
+
+        backgroundScrollEffect.style.setProperty(
+            '--mi-scroll-blur',
+            '0px'
+        );
 
         backgroundScrollEffect.style.setProperty(
             '--mi-scroll-dark',
@@ -413,9 +525,17 @@
 
     /*
      * FLICKER-FREE BACKGROUND TRANSITION
+     *
+     * mode:
+     * portrait  — вертикальний постер, object-fit: cover
+     * landscape — горизонтальний кадр, object-fit: cover
      */
 
-    function setFixedBackground(url, token, callback, finalUrl) {
+    function setFixedBackground(url, token, callback, finalUrl, mode) {
+        mode = mode === 'landscape'
+            ? 'landscape'
+            : 'portrait';
+
         if (
             !url ||
             token !== activeRenderToken ||
@@ -446,7 +566,10 @@
             );
 
             backgroundImageNext.classList.remove('visible');
-            backgroundImageNext.classList.add('mi-portrait');
+            backgroundImageNext.classList.remove(
+                'mi-portrait',
+                'mi-landscape'
+            );
 
             void backgroundImageNext.offsetWidth;
 
@@ -535,6 +658,12 @@
 
             resetNextLayer();
 
+            next.classList.add(
+                mode === 'portrait'
+                    ? 'mi-portrait'
+                    : 'mi-landscape'
+            );
+
             loadAndDecode(next, source, function (loaded) {
                 if (!loaded || !isRequestValid()) {
                     if (done) done(false);
@@ -565,6 +694,8 @@
 
                     backgroundImage = next;
                     backgroundImageNext = current;
+
+                    currentBackgroundMode = mode;
 
                     updateBackgroundAnimation();
 
@@ -699,14 +830,16 @@
         if (domObserver || !document.body) return;
 
         domObserver = new MutationObserver(function () {
-            if (!activeCardElement || !backgroundElement) return;
+            if (
+                !activeCardElement ||
+                !backgroundElement ||
+                cleanupFrame
+            ) return;
 
-            if (cleanupTimer) return;
-
-            cleanupTimer = setTimeout(function () {
-                cleanupTimer = null;
+            cleanupFrame = requestAnimationFrame(function () {
+                cleanupFrame = null;
                 checkCardPresence();
-            }, 200);
+            });
         });
 
         domObserver.observe(document.body, {
@@ -719,6 +852,9 @@
 
     /*
      * POSTER SLIDESHOW
+     *
+     * Only vertical language-free TMDB posters.
+     * Smooth transition between poster images.
      */
 
     function getBackdropUrl(item, quality) {
@@ -794,7 +930,8 @@
 
                     slideshowIndex = nextIndex;
                 },
-                finalUrl
+                finalUrl,
+                'portrait'
             );
 
         }, getSlideshowInterval());
@@ -1414,11 +1551,16 @@
                     stopSlideshow();
                 }
             },
-            posterFinalUrl
+            posterFinalUrl,
+            'portrait'
         );
     }
 
-    function applyPortraitBackground(data, movie, token) {
+    function applyPortraitBackground(data, movie, backdrops, token) {
+        /*
+         * 1. Безмовні вертикальні постери.
+         */
+
         var languageFreePosters = chooseLanguageFreePoster(data);
 
         if (languageFreePosters.length) {
@@ -1447,6 +1589,10 @@
                 return;
             }
         }
+
+        /*
+         * 2. Звичайний постер картки.
+         */
 
         var standardPreview = getPortraitPosterUrl(
             movie,
@@ -1479,7 +1625,43 @@
 
         applyTitleLogo(data, movie, $render, token);
         applyStudioLogo(data, movie, $render, token);
-        applyPortraitBackground(data, movie, token);
+
+        var backdrops = [];
+
+        if (data.images && data.images.backdrops) {
+            backdrops = data.images.backdrops.filter(
+                function (item) {
+                    return item.aspect_ratio > 1.5 &&
+                        (!item.iso_639_1 ||
+                         item.iso_639_1 === 'xx');
+                }
+            );
+
+            if (!backdrops.length) {
+                backdrops = data.images.backdrops.filter(
+                    function (item) {
+                        return item.aspect_ratio > 1.5;
+                    }
+                );
+            }
+
+            if (backdrops.length) {
+                backdrops.sort(function (a, b) {
+                    return (b.vote_average || 0) -
+                        (a.vote_average || 0);
+                });
+
+                backdrops = backdrops.slice(0, 15);
+            }
+        }
+
+        applyPortraitBackground(
+            data,
+            movie,
+            backdrops,
+            token
+        );
+
         hideDuplicateHeaderMetadata($render);
     }
 
@@ -1570,7 +1752,8 @@
                         posterUrl,
                         token,
                         null,
-                        posterFinal
+                        posterFinal,
+                        'portrait'
                     );
                 }
             }
@@ -1620,6 +1803,10 @@
             style.id = 'mobile-interface-styles';
             document.head.appendChild(style);
         }
+
+        var posterAnim = Lampa.Storage.get(
+            'mobile_interface_animation'
+        );
 
         var uiAnim = Lampa.Storage.get(
             'mobile_interface_ui_anim'
@@ -1684,23 +1871,71 @@
 
         css += '@keyframes anim_minimal{0%{opacity:0;transform:translateY(9px)}100%{opacity:1;transform:translateY(0)}}';
 
+        /*
+         * 3D LOGO REVEAL
+         */
+
         css += '@keyframes miLogoPremiumReveal{0%{opacity:0;transform:perspective(700px) translate3d(0,22px,-75px) rotateX(19deg) rotateY(-5deg) scale(.84);filter:blur(5px) brightness(.72) drop-shadow(0 2px 5px rgba(0,0,0,.5));}55%{opacity:1;transform:perspective(700px) translate3d(0,-3px,28px) rotateX(-3deg) rotateY(1deg) scale(1.035);filter:blur(0) brightness(1.12) drop-shadow(0 8px 13px rgba(0,0,0,.75)) drop-shadow(0 0 12px rgba(255,255,255,.2));}78%{transform:perspective(700px) translate3d(0,1px,18px) rotateX(1deg) scale(.995);}100%{opacity:1;transform:perspective(700px) translate3d(0,0,24px) rotateX(0) rotateY(0) scale(1);filter:blur(0) brightness(1) drop-shadow(0 9px 16px rgba(0,0,0,.9)) drop-shadow(0 0 7px rgba(255,255,255,.18)) drop-shadow(0 0 20px rgba(255,255,255,.09));}}';
+
+        /*
+         * BASE MOBILE LAYOUT
+         */
 
         css += '@media screen and (max-width:600px){';
 
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .55s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.07) contrast(1.05);will-change:opacity;backface-visibility:hidden;-webkit-backface-visibility:hidden;z-index:1!important;}';
+        /*
+         * MAIN BACKGROUND IMAGES
+         *
+         * Паралакс використовує незалежні CSS-властивості
+         * translate та scale.
+         *
+         * Ken Burns продовжує використовувати transform.
+         * Таким чином анімації не перезаписують одна одну.
+         */
+
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .55s cubic-bezier(.22,.61,.36,1),translate .12s linear,scale .12s linear!important;translate:0 var(--mi-parallax-y,0px);scale:var(--mi-parallax-scale,1);filter:saturate(1.07) contrast(1.05);will-change:opacity,translate,scale;backface-visibility:hidden;-webkit-backface-visibility:hidden;z-index:1!important;}';
 
         css += '.mi-fixed-background__image.mi-portrait{object-fit:cover!important;object-position:center center!important;transform-origin:center center!important;}';
+
+        css += '.mi-fixed-background__image.mi-landscape{object-fit:cover!important;object-position:center 35%!important;}';
 
         css += '.mi-fixed-background__image.mi-kenburns{animation:kenBurnsEffect var(--mi-kenburns-duration,28s) ease-in-out infinite;}';
 
         css += '.mi-fixed-background__image.visible{opacity:1!important;}';
 
-        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:2!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;will-change:background-color;}';
+        /*
+         * SCROLL EFFECT OVERLAY
+         */
+
+        css += '.mi-fixed-background__scroll-effect{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:2!important;pointer-events:none!important;background:rgba(0,0,0,var(--mi-scroll-dark,0))!important;-webkit-backdrop-filter:blur(var(--mi-scroll-blur,0px));backdrop-filter:blur(var(--mi-scroll-blur,0px));}';
+
+        /*
+         * ADAPTIVE LANDSCAPE BACKGROUND CROPPING
+         */
+
+        css += '.mi-fixed-background__image.mi-landscape{object-position:center 35%!important;}';
+
+        css += '@media (max-aspect-ratio:3/5){.mi-fixed-background__image.mi-landscape{object-position:center 30%!important;transform-origin:center 35%;}}';
+
+        css += '@media (min-aspect-ratio:3/5) and (max-aspect-ratio:4/5){.mi-fixed-background__image.mi-landscape{object-position:center 38%!important;}}';
+
+        css += '@media (min-aspect-ratio:4/5) and (max-aspect-ratio:1/1){.mi-fixed-background__image.mi-landscape{object-position:center 42%!important;}}';
+
+        css += '@media (min-aspect-ratio:1/1){.mi-fixed-background__image.mi-landscape{object-position:center center!important;}}';
+
+        css += '@media (min-width:430px) and (max-width:600px){.mi-fixed-background__image.mi-landscape{object-position:center 40%!important;}}';
+
+        /*
+         * GRADIENT
+         */
 
         css += '.mi-fixed-background__gradient{position:absolute;inset:0;z-index:3;pointer-events:none;background:linear-gradient(180deg,rgba(5,7,11,.18) 0%,rgba(5,7,11,.08) 18%,rgba(5,7,11,.12) 34%,rgba(5,7,11,.30) 49%,rgba(5,7,11,.66) 68%,rgba(5,7,11,.91) 85%,#050608 100%),radial-gradient(ellipse at 50% 40%,rgba(5,7,11,0) 0%,rgba(5,7,11,.12) 56%,rgba(5,7,11,.42) 100%);}';
+
+        /*
+         * CARD BASE
+         */
 
         css += '.full-start-new{position:relative!important;z-index:1!important;isolation:isolate;background:transparent!important;}';
 
@@ -1718,7 +1953,15 @@
 
         css += '.full-start-new .full-start-new__poster:after{display:none!important;}';
 
+        /*
+         * 3D PERSPECTIVE
+         */
+
         css += '.full-start-new .full-start-new__right{position:relative!important;z-index:3!important;display:flex!important;flex-direction:column!important;align-items:center!important;gap:' + gap + '!important;padding:0 14px!important;margin-top:-168px!important;background:transparent!important;perspective:700px;-webkit-perspective:700px;transform-style:preserve-3d;-webkit-transform-style:preserve-3d;}';
+
+        /*
+         * STUDIO LOGO
+         */
 
         css += '.full-start-new .studio-header-brand{' + enter + 'animation-delay:.04s;order:1;width:100%;display:flex;justify-content:center;align-items:center;margin:0 0 2px!important;min-height:24px;transform-style:preserve-3d;-webkit-transform-style:preserve-3d;}';
 
@@ -1726,9 +1969,21 @@
 
         css += '.full-start-new .studio-header-brand img.is-dark-logo{filter:brightness(0) invert(1) drop-shadow(0 3px 2px rgba(0,0,0,.85)) drop-shadow(0 6px 8px rgba(0,0,0,.65)) drop-shadow(0 0 6px rgba(255,255,255,.15))!important;}';
 
+        /*
+         * DYNAMIC TITLE LOGO
+         */
+
         css += '.full-start-new .full-start-new__title{' + enter + 'animation-delay:.1s;order:2;width:100%!important;max-width:100%!important;min-width:0!important;min-height:60px;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;overflow:visible!important;text-align:center!important;transition:margin .35s ease,min-height .35s ease;perspective:700px;-webkit-perspective:700px;transform-style:preserve-3d;-webkit-transform-style:preserve-3d;backface-visibility:visible;-webkit-backface-visibility:visible;box-sizing:border-box!important;}';
 
+        /*
+         * FIXED LOGO DIMENSIONS
+         */
+
         css += '.full-start-new .full-start-new__title img{display:block!important;width:auto!important;height:auto!important;min-width:0!important;max-width:82vw!important;max-height:' + logoHeight + 'px!important;object-fit:contain!important;object-position:center center!important;margin:0 auto!important;flex:0 1 auto!important;box-sizing:border-box!important;transform:perspective(700px) translateZ(24px);transform-style:preserve-3d;-webkit-transform-style:preserve-3d;transform-origin:center center;backface-visibility:hidden;-webkit-backface-visibility:hidden;will-change:transform,filter,opacity;filter:drop-shadow(0 2px 1px rgba(255,255,255,.12)) drop-shadow(0 4px 2px rgba(0,0,0,.7)) drop-shadow(0 8px 12px rgba(0,0,0,.85)) drop-shadow(0 0 7px rgba(255,255,255,.18)) drop-shadow(0 0 20px rgba(255,255,255,.09));}';
+
+        /*
+         * 3D REVEAL
+         */
 
         css += '.full-start-new .full-start-new__title.mi-logo-ready img{animation:miLogoPremiumReveal .95s cubic-bezier(.2,.75,.25,1) both;}';
 
@@ -1742,11 +1997,27 @@
 
         css += '.full-start-new .full-start-new__title.mi-logo-standard{min-height:65px;margin-top:0!important;}';
 
+        /*
+         * LOADING
+         */
+
         css += '.full-start-new .full-start-new__title.mi-title-loading{visibility:hidden!important;min-height:60px!important;}';
+
+        /*
+         * FALLBACK TITLE
+         */
 
         css += '.full-start-new .mi-title-fallback{display:block;width:100%;font-size:27px!important;line-height:1.13!important;font-weight:800!important;letter-spacing:.015em;text-align:center!important;text-transform:uppercase!important;color:#fff!important;text-shadow:0 3px 15px rgba(0,0,0,.95),0 1px 3px rgba(0,0,0,.9);padding:5px 8px;box-sizing:border-box;overflow-wrap:anywhere;}';
 
+        /*
+         * TAGLINE
+         */
+
         css += '.full-start-new .full-start-new__tagline{' + enter + 'animation-delay:.17s;order:3;display:' + (showTagline ? 'block' : 'none') + '!important;max-width:90%;margin:1px 0 2px!important;text-align:center!important;font-family:Georgia,serif!important;font-size:.91em!important;line-height:1.5!important;font-style:italic!important;font-weight:400!important;letter-spacing:.025em;color:rgba(255,255,255,.82)!important;text-shadow:0 2px 12px rgba(0,0,0,.95);transform:translateZ(12px);transform-style:preserve-3d;}';
+
+        /*
+         * METADATA
+         */
 
         css += '.full-start-new .plugin-meta-row{' + enter + 'animation-delay:.23s;order:4;width:100%;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px 9px;margin:4px 0 0!important;padding:3px 0;box-sizing:border-box;background:transparent!important;border:none!important;box-shadow:none!important;font-family:Inter,-apple-system,system-ui,sans-serif;font-size:calc(' + ratingSize + ' * 2.25);line-height:1.5;color:rgba(255,255,255,.94);text-shadow:0 1px 6px rgba(0,0,0,.95);transform:translateZ(9px);transform-style:preserve-3d;backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
 
@@ -1757,6 +2028,10 @@
         css += '.full-start-new .plugin-meta-row .full-start__rates{display:inline-flex!important;align-items:center;justify-content:center;gap:9px;margin:0!important;padding:0!important;background:none!important;}';
 
         css += '.full-start-new .plugin-meta-row .rate--tmdb,.full-start-new .plugin-meta-row .rate--imdb,.full-start-new .plugin-meta-row .rate--kp{display:inline-flex!important;align-items:center;margin:0!important;padding:0!important;font-size:.9em!important;white-space:nowrap!important;}';
+
+        /*
+         * BUTTONS
+         */
 
         css += '.full-start-new .full-start-new__buttons{' + enter + 'animation-delay:.31s;order:6;display:flex!important;justify-content:space-around!important;align-items:center!important;gap:7px;width:100%!important;padding:3px 0 0!important;box-sizing:border-box!important;margin:7px 0 0!important;background:transparent!important;border:none!important;box-shadow:none!important;transform:translateZ(5px);transform-style:preserve-3d;backface-visibility:hidden;-webkit-backface-visibility:hidden;}';
 
@@ -1769,6 +2044,10 @@
         css += '.full-start-new .full-start__button svg,.full-start-new .full-start__button img{position:relative;z-index:1;width:22px!important;height:22px!important;margin:0 0 5px!important;fill:#fff!important;filter:drop-shadow(0 2px 5px rgba(0,0,0,.65));}';
 
         css += '.full-start-new .full-start__button span{position:relative;z-index:1;font-size:8px!important;line-height:1.2!important;text-transform:uppercase!important;opacity:.8!important;font-weight:650;letter-spacing:.065em;text-shadow:0 1px 5px rgba(0,0,0,.8);}';
+
+        /*
+         * THEME: NETFLIX
+         */
 
         css += '.full-start-new[data-mi-theme="netflix"] .full-start-new__right{gap:6px!important;margin-top:-145px!important;padding-left:18px!important;padding-right:18px!important;}';
 
@@ -1788,6 +2067,10 @@
 
         css += '.full-start-new[data-mi-theme="netflix"] .full-start__button:first-child span{color:#111!important;text-shadow:none!important;opacity:1!important;}';
 
+        /*
+         * THEME: MINIMAL
+         */
+
         css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__right{gap:5px!important;margin-top:-155px!important;}';
 
         css += '.full-start-new[data-mi-theme="minimal"] .full-start-new__title{min-height:54px;}';
@@ -1802,6 +2085,10 @@
 
         css += '.full-start-new[data-mi-theme="minimal"] .full-start__button{min-height:48px;opacity:.78;}';
 
+        /*
+         * THEME: CLASSIC
+         */
+
         css += '.full-start-new[data-mi-theme="classic"] .full-start-new__right{gap:9px!important;margin-top:-130px!important;}';
 
         css += '.full-start-new[data-mi-theme="classic"] .full-start-new__title{min-height:65px;}';
@@ -1814,6 +2101,10 @@
 
         css += '.full-start-new[data-mi-theme="classic"] .mi-fixed-background__gradient{opacity:.92;}';
 
+        /*
+         * RESPONSIVE HEIGHTS
+         */
+
         css += '@media (max-height:700px){.full-start-new .full-start-new__poster{height:56vh!important;height:56dvh!important;min-height:310px;}.full-start-new .full-start-new__right{margin-top:-145px!important;}}';
 
         css += '@media (min-height:850px) and (max-width:600px){.full-start-new .full-start-new__poster{height:65vh!important;height:65dvh!important;min-height:440px;}.full-start-new .full-start-new__right{margin-top:-180px!important;}}';
@@ -1821,6 +2112,10 @@
         css += '@media (max-width:360px){.full-start-new .full-start-new__right{padding-left:9px!important;padding-right:9px!important;}.full-start-new .full-start-new__title img{max-width:82vw!important;}.full-start-new .mi-title-fallback{font-size:23px!important;}.full-start-new .full-start__button span{font-size:7px!important;}}';
 
         css += '}';
+
+        /*
+         * REDUCED MOTION
+         */
 
         css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
 
@@ -1878,7 +2173,10 @@
 
             var card = $render.find(
                 '.full-start-new'
-            ).first()[0] || $render[0];
+            ).first()[0] ||
+                ($render.hasClass('full-start-new')
+                    ? $render[0]
+                    : $render[0]);
 
             createFixedBackground(card);
             applyThemeToCard(card);
@@ -2025,7 +2323,9 @@
                 original: 'Original — максимальна'
             },
             'Якість логотипа назви фільму',
-            function () {}
+            function () {
+                // Логотип оновиться при наступному відкритті картки.
+            }
         );
 
         add(
@@ -2097,7 +2397,7 @@
         init();
 
         console.log(
-            '[MOB_INTERFACE] 3.3.8 Portrait Poster Slideshow initialized'
+            '[MOB_INTERFACE] 3.3.9 Cinematic Parallax initialized'
         );
     }
 
