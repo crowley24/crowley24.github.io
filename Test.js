@@ -42,6 +42,7 @@
     var activityCheckTimer = null;
 
     var backgroundElement = null;
+    var backgroundParallaxLayer = null;
     var backgroundImage = null;
     var backgroundImageNext = null;
     var backgroundScrollEffect = null;
@@ -223,6 +224,7 @@
         }
 
         backgroundElement = null;
+        backgroundParallaxLayer = null;
         backgroundImage = null;
         backgroundImageNext = null;
         backgroundScrollEffect = null;
@@ -261,12 +263,12 @@
      */
 
     function getActiveCardScrollTop() {
-        if (!activeCardElement) return 0;
-
         var total = window.pageYOffset ||
             document.documentElement.scrollTop ||
             document.body.scrollTop ||
             0;
+
+        if (!activeCardElement) return total;
 
         var node = activeCardElement.parentElement;
 
@@ -275,7 +277,11 @@
             node !== document.body &&
             node !== document.documentElement
         ) {
-            if (node.scrollHeight > node.clientHeight + 10) {
+            if (node.scrollTop > 0) {
+                total = Math.max(total, node.scrollTop);
+            }
+
+            if (node.scrollHeight > node.clientHeight + 4) {
                 var style = window.getComputedStyle(node);
 
                 var overflow = (
@@ -284,22 +290,38 @@
                     (style.overflow || '')
                 );
 
-                if (/auto|scroll|overlay/.test(overflow)) {
-                    total += node.scrollTop || 0;
+                if (/auto|scroll|overlay/.test(overflow) && (node.scrollTop || 0) > 0) {
+                    total = Math.max(total, node.scrollTop || 0);
                 }
             }
 
             node = node.parentElement;
         }
 
+        var activeScrollBodies = document.querySelectorAll(
+            '.scroll__body, .activity__body, .full-start-new'
+        );
+
+        for (var i = 0; i < activeScrollBodies.length; i++) {
+            var el = activeScrollBodies[i];
+
+            if (
+                el &&
+                el.scrollTop > 0 &&
+                (activeCardElement.contains(el) || el.contains(activeCardElement))
+            ) {
+                total = Math.max(total, el.scrollTop);
+            }
+        }
+
         return total;
     }
 
     function applyScrollVariables(progress) {
-        var dark = (progress * 0.55).toFixed(3);
-        var sat = (1.05 - progress * 0.15).toFixed(3);
+        var dark = (progress * 0.56).toFixed(3);
+        var sat = (1.06 - progress * 0.16).toFixed(3);
         var bright = (1 - progress * 0.18).toFixed(3);
-        var shiftY = (-progress * 24).toFixed(2) + 'px';
+        var shiftY = (-progress * 32).toFixed(2);
 
         if (backgroundScrollEffect) {
             backgroundScrollEffect.style.setProperty(
@@ -316,24 +338,15 @@
             );
         }
 
-        if (backgroundImage) {
-            backgroundImage.style.setProperty(
-                '--mi-parallax-y',
-                shiftY
-            );
-        }
-
-        if (backgroundImageNext) {
-            backgroundImageNext.style.setProperty(
-                '--mi-parallax-y',
-                shiftY
-            );
+        if (backgroundParallaxLayer) {
+            backgroundParallaxLayer.style.transform =
+                'translate3d(0,' + shiftY + 'px,0)';
         }
     }
 
     function computeTargetScrollProgress() {
         var scrollTop = getActiveCardScrollTop();
-        var raw = Math.max(0, Math.min(1, scrollTop / 620));
+        var raw = Math.max(0, Math.min(1, scrollTop / 560));
         return raw * raw * (3 - 2 * raw);
     }
 
@@ -467,6 +480,9 @@
         backgroundElement.className = 'mi-fixed-background';
         backgroundElement.setAttribute('aria-hidden', 'true');
 
+        backgroundParallaxLayer = document.createElement('div');
+        backgroundParallaxLayer.className = 'mi-fixed-background__parallax';
+
         backgroundImage = document.createElement('img');
         backgroundImage.className =
             'mi-fixed-background__image visible mi-portrait';
@@ -475,6 +491,9 @@
         backgroundImageNext.className =
             'mi-fixed-background__image mi-portrait';
 
+        backgroundParallaxLayer.appendChild(backgroundImage);
+        backgroundParallaxLayer.appendChild(backgroundImageNext);
+
         backgroundScrollEffect = document.createElement('div');
         backgroundScrollEffect.className =
             'mi-fixed-background__scroll-effect';
@@ -482,8 +501,7 @@
         var gradient = document.createElement('div');
         gradient.className = 'mi-fixed-background__gradient';
 
-        backgroundElement.appendChild(backgroundImage);
-        backgroundElement.appendChild(backgroundImageNext);
+        backgroundElement.appendChild(backgroundParallaxLayer);
         backgroundElement.appendChild(backgroundScrollEffect);
         backgroundElement.appendChild(gradient);
 
@@ -1838,7 +1856,9 @@
 
         css += '.mi-fixed-background{position:fixed!important;inset:0!important;width:100%!important;height:100vh!important;height:100dvh!important;overflow:hidden!important;pointer-events:none!important;z-index:0!important;background:#050608!important;}';
 
-        css += '.mi-fixed-background__image{position:absolute!important;inset:-28px 0!important;width:100%!important;height:calc(100% + 56px)!important;object-fit:cover!important;object-position:center center!important;opacity:0;transform:translate3d(0,var(--mi-parallax-y,0px),0);transition:opacity .65s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.05) contrast(1.04);will-change:opacity,transform;backface-visibility:hidden;z-index:1!important;}';
+        css += '.mi-fixed-background__parallax{position:absolute!important;inset:-36px 0!important;width:100%!important;height:calc(100% + 72px)!important;z-index:1!important;pointer-events:none!important;will-change:transform;transform:translate3d(0,0px,0);backface-visibility:hidden;}';
+
+        css += '.mi-fixed-background__image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center center!important;opacity:0;transition:opacity .65s cubic-bezier(.22,.61,.36,1)!important;filter:saturate(1.05) contrast(1.04);will-change:opacity,transform;backface-visibility:hidden;z-index:1!important;}';
 
         css += '.mi-fixed-background__image.mi-portrait{object-fit:cover!important;object-position:center center!important;transform-origin:center center!important;}';
 
@@ -1970,7 +1990,7 @@
 
         css += '}';
 
-        css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
+        css += '@media (prefers-reduced-motion:reduce){.mi-fixed-background__image,.mi-fixed-background__parallax,.full-start-new *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}';
 
         style.textContent = css;
 
