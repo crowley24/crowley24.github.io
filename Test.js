@@ -1,16 +1,18 @@
+
 /**
- * IPTV for Lampa 3.3.3
+ * IPTV for Lampa 3.3.4
  * Custom EPG Edition
  * Mini Preview + Fullscreen Channel Switching
  * Android TV & Android Mobile
+ * Vertical Swipe Channel Switching
  */
 (function () {
     'use strict';
 
     if (!window.Lampa || !window.$) return;
-    if (window.plugin_iptv_player_333_ready) return;
+    if (window.plugin_iptv_player_334_ready) return;
 
-    window.plugin_iptv_player_333_ready = true;
+    window.plugin_iptv_player_334_ready = true;
 
     var ICON =
         '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
@@ -1715,7 +1717,11 @@
 
     /* =====================================================
        FULLSCREEN CHANNEL SWITCHING
+       Android TV + Android Mobile
        ===================================================== */
+
+    var iptvTouchStart = null;
+    var iptvTouchMoved = false;
 
     function removeIptvKeyHandler() {
         if (STATE.iptvKeyHandler) {
@@ -1730,7 +1736,229 @@
             STATE.iptvKeyHandler = null;
         }
 
+        document.removeEventListener(
+            'touchstart',
+            iptvTouchStartHandler,
+            true
+        );
+
+        document.removeEventListener(
+            'touchmove',
+            iptvTouchMoveHandler,
+            true
+        );
+
+        document.removeEventListener(
+            'touchend',
+            iptvTouchEndHandler,
+            true
+        );
+
+        document.removeEventListener(
+            'touchcancel',
+            iptvTouchCancelHandler,
+            true
+        );
+
+        iptvTouchStart = null;
+        iptvTouchMoved = false;
+
         STATE.fullscreenIptv = false;
+    }
+
+    function dispatchIptvPageKey(direction) {
+        var isNext = direction === 'next';
+
+        var key = isNext ? 'PageUp' : 'PageDown';
+        var code = isNext ? 33 : 34;
+
+        try {
+            var event = new KeyboardEvent('keydown', {
+                key: key,
+                code: key,
+                bubbles: true,
+                cancelable: true
+            });
+
+            try {
+                Object.defineProperty(event, 'keyCode', {
+                    get: function () {
+                        return code;
+                    }
+                });
+
+                Object.defineProperty(event, 'which', {
+                    get: function () {
+                        return code;
+                    }
+                });
+            } catch (e) {}
+
+            document.dispatchEvent(event);
+        } catch (e2) {
+            try {
+                var fallback = document.createEvent('Event');
+
+                fallback.initEvent('keydown', true, true);
+
+                Object.defineProperty(fallback, 'keyCode', {
+                    get: function () {
+                        return code;
+                    }
+                });
+
+                Object.defineProperty(fallback, 'which', {
+                    get: function () {
+                        return code;
+                    }
+                });
+
+                Object.defineProperty(fallback, 'key', {
+                    get: function () {
+                        return key;
+                    }
+                });
+
+                Object.defineProperty(fallback, 'code', {
+                    get: function () {
+                        return key;
+                    }
+                });
+
+                document.dispatchEvent(fallback);
+            } catch (e3) {}
+        }
+    }
+
+    /*
+     * Determine whether touch started inside video/player.
+     * Ignore interactive controls.
+     */
+    function isIptvVideoSurface(target) {
+        if (!target || !target.closest) return false;
+
+        var controls = target.closest(
+            '.player__controls,' +
+            '.player__panel,' +
+            '.player__buttons,' +
+            '.player__info,' +
+            '.player__quality,' +
+            '.player__subtitle,' +
+            '.player__settings,' +
+            '.player__volume,' +
+            '.player__time,' +
+            '.player__timeline,' +
+            '.player__navigation'
+        );
+
+        if (controls) return false;
+
+        return !!target.closest(
+            '.player, video, .player__body, .player__video, .player__screen'
+        );
+    }
+
+    function iptvTouchStartHandler(event) {
+        if (!STATE.fullscreenIptv) return;
+
+        if (!event.touches || event.touches.length !== 1) {
+            iptvTouchStart = null;
+            return;
+        }
+
+        var touch = event.touches[0];
+
+        if (!isIptvVideoSurface(event.target)) {
+            iptvTouchStart = null;
+            return;
+        }
+
+        iptvTouchStart = {
+            x: touch.clientX,
+            y: touch.clientY,
+            time: Date.now()
+        };
+
+        iptvTouchMoved = false;
+    }
+
+    function iptvTouchMoveHandler(event) {
+        if (!STATE.fullscreenIptv || !iptvTouchStart) return;
+
+        if (!event.touches || event.touches.length !== 1) {
+            iptvTouchStart = null;
+            return;
+        }
+
+        var touch = event.touches[0];
+
+        var dx = touch.clientX - iptvTouchStart.x;
+        var dy = touch.clientY - iptvTouchStart.y;
+
+        if (Math.abs(dx) > 15 || Math.abs(dy) > 15) {
+            iptvTouchMoved = true;
+        }
+    }
+
+    function iptvTouchEndHandler(event) {
+        if (!STATE.fullscreenIptv || !iptvTouchStart) return;
+
+        var start = iptvTouchStart;
+
+        iptvTouchStart = null;
+
+        if (!event.changedTouches ||
+            event.changedTouches.length !== 1) {
+            iptvTouchMoved = false;
+            return;
+        }
+
+        var touch = event.changedTouches[0];
+
+        var dx = touch.clientX - start.x;
+        var dy = touch.clientY - start.y;
+
+        var elapsed = Date.now() - start.time;
+
+        var minDistance = 65;
+
+        var vertical =
+            Math.abs(dy) > Math.abs(dx) * 1.35;
+
+        if (!vertical ||
+            Math.abs(dy) < minDistance ||
+            elapsed > 1000 ||
+            elapsed < 40 ||
+            !iptvTouchMoved) {
+            iptvTouchMoved = false;
+            return;
+        }
+
+        var direction = dy < 0 ? 'next' : 'previous';
+
+        iptvTouchMoved = false;
+
+        /*
+         * Do not block the whole player UI.
+         * Only prevent the completed vertical swipe from
+         * being interpreted as another gesture.
+         */
+        try {
+            if (event.cancelable) event.preventDefault();
+
+            event.stopPropagation();
+
+            if (event.stopImmediatePropagation) {
+                event.stopImmediatePropagation();
+            }
+        } catch (e) {}
+
+        dispatchIptvPageKey(direction);
+    }
+
+    function iptvTouchCancelHandler() {
+        iptvTouchStart = null;
+        iptvTouchMoved = false;
     }
 
     function addIptvKeyHandler() {
@@ -1738,31 +1966,24 @@
 
         STATE.fullscreenIptv = true;
 
+        /*
+         * Android TV remote arrows.
+         */
         STATE.iptvKeyHandler = function (event) {
             if (!STATE.fullscreenIptv) return;
 
             var key = event.key;
             var code = event.keyCode || event.which;
 
-            var pageKey = null;
+            var direction = null;
 
             if (key === 'ArrowUp' || code === 38) {
-                pageKey = {
-                    key: 'PageUp',
-                    code: 'PageUp',
-                    keyCode: 33,
-                    which: 33
-                };
+                direction = 'next';
             } else if (key === 'ArrowDown' || code === 40) {
-                pageKey = {
-                    key: 'PageDown',
-                    code: 'PageDown',
-                    keyCode: 34,
-                    which: 34
-                };
+                direction = 'previous';
             }
 
-            if (!pageKey) return;
+            if (!direction) return;
 
             event.preventDefault();
             event.stopPropagation();
@@ -1771,49 +1992,7 @@
                 event.stopImmediatePropagation();
             }
 
-            try {
-                var mapped;
-
-                try {
-                    mapped = new KeyboardEvent('keydown', {
-                        key: pageKey.key,
-                        code: pageKey.code,
-                        keyCode: pageKey.keyCode,
-                        which: pageKey.which,
-                        bubbles: true,
-                        cancelable: true
-                    });
-                } catch (e) {}
-
-                if (mapped) {
-                    document.dispatchEvent(mapped);
-                } else if (document.createEvent) {
-                    mapped = document.createEvent('Event');
-                    mapped.initEvent('keydown', true, true);
-
-                    try {
-                        Object.defineProperty(mapped, 'keyCode', {
-                            get: function () {
-                                return pageKey.keyCode;
-                            }
-                        });
-
-                        Object.defineProperty(mapped, 'which', {
-                            get: function () {
-                                return pageKey.which;
-                            }
-                        });
-
-                        Object.defineProperty(mapped, 'key', {
-                            get: function () {
-                                return pageKey.key;
-                            }
-                        });
-                    } catch (e2) {}
-
-                    document.dispatchEvent(mapped);
-                }
-            } catch (e3) {}
+            dispatchIptvPageKey(direction);
         };
 
         document.addEventListener(
@@ -1823,10 +2002,31 @@
         );
 
         /*
-         * Lampa's native IPTV player handles PageUp/PageDown
-         * as channel navigation keys. ArrowUp/ArrowDown from
-         * the remote are mapped to those keys here.
+         * Android smartphone touch gestures.
          */
+        document.addEventListener(
+            'touchstart',
+            iptvTouchStartHandler,
+            true
+        );
+
+        document.addEventListener(
+            'touchmove',
+            iptvTouchMoveHandler,
+            true
+        );
+
+        document.addEventListener(
+            'touchend',
+            iptvTouchEndHandler,
+            true
+        );
+
+        document.addEventListener(
+            'touchcancel',
+            iptvTouchCancelHandler,
+            true
+        );
     }
 
     function playerChannelData(ch) {
@@ -1851,8 +2051,7 @@
         list = list && list.length ? list : [ch];
 
         /*
-         * The mini preview must be stopped before fullscreen playback.
-         * This prevents two simultaneous streams.
+         * Stop mini preview before fullscreen playback.
          */
         if (window.iptvStopPreview) {
             try {
@@ -1875,12 +2074,9 @@
 
         if (epg) title += ' · ' + epg;
 
-        /*
-         * Use Lampa's native IPTV player API.
-         * This provides channel navigation without returning
-         * to the channel list.
-         */
-        if (Lampa.Player && typeof Lampa.Player.iptv === 'function') {
+        if (Lampa.Player &&
+            typeof Lampa.Player.iptv === 'function') {
+
             var playerData = {
                 url: ch.url,
                 title: title,
@@ -1911,10 +2107,9 @@
                     );
 
                     if (!selected) {
-                        var index = STATE.playlistIndex;
-
-                        selected = STATE.playlist[index] ||
-                            STATE.playlist[0];
+                        selected = STATE.playlist[
+                            STATE.playlistIndex
+                        ] || STATE.playlist[0];
                     }
 
                     if (selected) {
@@ -2005,10 +2200,6 @@
             try {
                 Lampa.Player.iptv(playerData);
 
-                /*
-                 * Remove the key handler when Lampa reports
-                 * that the player has been destroyed.
-                 */
                 if (Lampa.Player.listener &&
                     typeof Lampa.Player.listener.follow === 'function') {
                     Lampa.Player.listener.follow('destroy', function () {
@@ -2020,15 +2211,15 @@
             } catch (e) {
                 removeIptvKeyHandler();
 
-                console.log('[IPTV 3.3.3] IPTV player error:', e);
-                noty('IPTV: помилка IPTV-плеєра, використовую звичайний режим');
+                console.log(
+                    '[IPTV 3.3.4] IPTV player error:',
+                    e
+                );
+
+                noty('IPTV: помилка IPTV-плеєра');
             }
         }
 
-        /*
-         * Compatibility fallback for older Lampa builds.
-         * Channel switching may not be available in this mode.
-         */
         noty('Ця версія Lampa не підтримує IPTV-перемикання каналів');
 
         Lampa.Player.play({
@@ -2145,10 +2336,6 @@
 
             var HlsClass = window.Hls;
 
-            /*
-             * Prefer an HLS.js instance already loaded by Lampa
-             * or another installed plugin. No external CDN is added.
-             */
             if (HlsClass &&
                 typeof HlsClass.isSupported === 'function' &&
                 HlsClass.isSupported()) {
@@ -2186,9 +2373,6 @@
                 }
             }
 
-            /*
-             * Native HLS support (Safari / some Android builds).
-             */
             var canNative = false;
 
             try {
@@ -2207,9 +2391,6 @@
                 } catch (e3) {}
             }
 
-            /*
-             * Last attempt for direct MP4/TS or other browser-playable URLs.
-             */
             try {
                 element.src = ch.url;
                 element.load();
@@ -2406,10 +2587,6 @@
             previewStatus
         );
 
-        /*
-         * Allows playChannel() to stop the preview immediately
-         * before opening the fullscreen player.
-         */
         window.iptvStopPreview = function () {
             if (previewEngine) previewEngine.stop();
         };
@@ -3237,17 +3414,17 @@
         try {
             addSettings();
         } catch (e) {
-            console.log('[IPTV 3.3.3] Settings error:', e);
+            console.log('[IPTV 3.3.4] Settings error:', e);
         }
 
         try {
             addMenuButton();
         } catch (e) {
-            console.log('[IPTV 3.3.3] Menu error:', e);
+            console.log('[IPTV 3.3.4] Menu error:', e);
         }
 
         console.log(
-            '[IPTV 3.3.3] Custom EPG Edition — Mini Preview & IPTV Switching'
+            '[IPTV 3.3.4] Custom EPG Edition — Mini Preview, Swipe & IPTV Switching'
         );
     }
 
