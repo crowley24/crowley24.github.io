@@ -1,10 +1,10 @@
-/* Lift for Lampa v0.2.7 (UAKino Lite style, local Lampa history only). Standalone script; no remote code or native bridge required. */
+/* Lift for Lampa v0.2.9 (Simple Quality + Dubbing menu, HLS + DASH 4K support). Standalone script. */
 (function (root) {
     'use strict';
 
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
-    var VERSION = '0.2.7';
+    var VERSION = '0.2.9';
 
     function unique(items) {
         return items.filter(function (x, i) { return items.indexOf(x) === i; });
@@ -174,50 +174,74 @@
         });
     }
 
-    function manifestMetadata(text, format) {
-        var variants = [];
-        function add(width, height, bandwidth) {
-            var w = Number(width), h = Number(height), b = Number(bandwidth);
-            if (isFinite(w) && isFinite(h) && isFinite(b) && w > 0 && h > 0 && b > 0) {
-                variants.push({ width: w, height: h, bitrate: b, videoOnly: format !== 'hls' });
-            }
-        }
-        if (format === 'hls') {
-            if (!/^\s*#EXTM3U/.test(text)) return null;
-            String(text).split(/\r?\n/).forEach(function (line) {
-                if (line.indexOf('#EXT-X-STREAM-INF:') !== 0) return;
-                var attrs = {}, m, re = /([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g;
-                while ((m = re.exec(line.slice(18)))) attrs[m[1]] = m[2] == null ? m[3] : m[2];
-                var size = /^(\d+)x(\d+)$/i.exec(attrs.RESOLUTION || '');
-                if (size) add(size[1], size[2], attrs.BANDWIDTH);
-            });
-        } else if (root.DOMParser) {
-            var doc = new root.DOMParser().parseFromString(text, 'application/xml');
-            if (doc.getElementsByTagName('parsererror').length) return null;
-            var reps = doc.getElementsByTagNameNS('*', 'Representation');
-            for (var i = 0; i < reps.length; i++) {
-                var rep = reps[i], adaptation = rep.parentNode;
-                var mime = rep.getAttribute('mimeType') || adaptation.getAttribute('mimeType') || '';
-                var type = rep.getAttribute('contentType') || adaptation.getAttribute('contentType') || '';
-                if (type !== 'video' && mime.indexOf('video/') !== 0) continue;
-                add(rep.getAttribute('width') || adaptation.getAttribute('width'), rep.getAttribute('height') || adaptation.getAttribute('height'), rep.getAttribute('bandwidth'));
-            }
-        }
-        variants.sort(function (a, b) {
-            return b.width * b.height - a.width * a.height || b.bitrate - a.bitrate;
-        });
-        return variants[0] || null;
+    function qualityName(height) {
+        var h = Number(height) || 0;
+        if (h >= 2000) return '4K';
+        if (h >= 1350) return '1440p';
+        if (h >= 1000) return '1080p';
+        if (h >= 680) return '720p';
+        if (h >= 460) return '480p';
+        if (h >= 340) return '360p';
+        return h ? h + 'p' : 'Auto';
     }
 
-    function metadataLabel(info) {
-        if (!info) return '';
-        var bitrate = info.bitrate >= 10000 ? (info.bitrate / 1000000).toFixed(2).replace('.', ',') + ' Мбит/с' : Math.round(info.bitrate / 1000) + ' кбит/с';
-        return 'до ' + info.width + '×' + info.height + ' · ' + (info.videoOnly ? 'видео ' : '') + 'до ' + bitrate;
+    function parseHlsQualities(text, baseUrl) {
+        if (!/^\s*#EXTM3U/.test(text)) return [];
+        var lines = String(text).split(/\r?\n/);
+        var byLabel = {};
+        for (var i = 0; i < lines.length; i++) {
+            var line = lines[i].trim();
+            if (line.indexOf('#EXT-X-STREAM-INF:') !== 0) continue;
+            var attrs = {}, m, re = /([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g;
+            while ((m = re.exec(line.slice(18)))) attrs[m[1]] = m[2] == null ? m[3] : m[2];
+            var size = /^(\d+)x(\d+)$/i.exec(attrs.RESOLUTION || '');
+            var nextUrl = '';
+            for (var j = i + 1; j < lines.length; j++) {
+                var cand = lines[j].trim();
+                if (!cand || cand.charAt(0) === '#') continue;
+                nextUrl = cand;
+                break;
+            }
+            if (!nextUrl) continue;
+            try { nextUrl = new URL(nextUrl, baseUrl).href; } catch (_) {}
+            var height = size ? Number(size[2]) : 0;
+            var bandwidth = Number(attrs.BANDWIDTH) || 0;
+            var label = qualityName(height);
+            if (!byLabel[label] || bandwidth > byLabel[label].bandwidth) {
+                byLabel[label] = { label: label, height: height, bandwidth: bandwidth, url: nextUrl };
+            }
+        }
+        return Object.keys(byLabel).map(function (k) { return byLabel[k]; }).sort(function (a, b) {
+            return b.height - a.height || b.bandwidth - a.bandwidth;
+        });
+    }
+
+    function parseDashQualities(text, baseUrl) {
+        if (!text || text.indexOf('<MPD') < 0 || !root.DOMParser) return [];
+        var doc = new root.DOMParser().parseFromString(text, 'application/xml');
+        if (doc.getElementsByTagName('parsererror').length) return [];
+        var reps = doc.getElementsByTagNameNS('*', 'Representation');
+        var byLabel = {};
+        for (var i = 0; i < reps.length; i++) {
+            var rep = reps[i];
+            var adapt = rep.parentNode;
+            var mime = rep.getAttribute('mimeType') || (adapt && adapt.getAttribute('mimeType')) || '';
+            var ctype = rep.getAttribute('contentType') || (adapt && adapt.getAttribute('contentType')) || '';
+            if (ctype !== 'video' && mime.indexOf('video/') !== 0) continue;
+            var h = Number(rep.getAttribute('height') || (adapt && adapt.getAttribute('height')) || 0);
+            var bw = Number(rep.getAttribute('bandwidth') || 0);
+            if (!h) continue;
+            var label = qualityName(h);
+            if (!byLabel[label] || bw > byLabel[label].bandwidth) {
+                byLabel[label] = { label: label, height: h, bandwidth: bw, url: baseUrl };
+            }
+        }
+        return Object.keys(byLabel).map(function (k) { return byLabel[k]; }).sort(function (a, b) {
+            return b.height - a.height || b.bandwidth - a.bandwidth;
+        });
     }
 
     var core = {
-        manifestMetadata: manifestMetadata,
-        metadataLabel: metadataLabel,
         collectPlaylists: collectPlaylists,
         matchMovie: matchMovie,
         domains: domains,
@@ -238,27 +262,21 @@
 
     var L, discoveryCache, installed = false;
     var ICON = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M10 9.5v5l4-2.5z" fill="currentColor"></path></svg>';
-    var formatLabels = { hls: 'HLS', dash_vp9: 'DASH / VP9', dash_av1: 'DASH / AV1' };
-    var formatOrder = ['hls', 'dash_vp9', 'dash_av1'];
+    var FORMAT_ORDER = ['hls', 'dash_vp9', 'dash_av1'];
     var HOST_TTL = 12 * 3600 * 1000;
-    var MANIFEST_TTL = 5 * 60 * 1000;
+    var CACHE_TTL = 5 * 60 * 1000;
     var responseCache = {};
     var manifestCache = {};
 
-    function normalizeAudio(value) {
-        return String(value || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
-    }
-
     function ukrainianScore(name) {
-        var s = normalizeAudio(name);
+        var s = String(name || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
         if (!s) return -1;
         var hasUa = /(?:^|[\s(/[\-_])(ua|ukr|uk|укр|україн\w*)(?:$|[\s)/\]\-_,:])|🇺🇦/i.test(s);
         if (!hasUa) return -1;
         var score = 100;
         if (/дубл|dub/.test(s)) score += 30;
         else if (/багатоголос|multi|mvo/.test(s)) score += 20;
-        else if (/закадр|vo|av0|voice/.test(s)) score += 10;
-        if (/orig|ориг/.test(s)) score -= 5;
+        else if (/закадр|vo|voice/.test(s)) score += 10;
         return score;
     }
 
@@ -272,11 +290,10 @@
         return bestIdx >= 0 ? bestIdx : 0;
     }
 
-    function pickFormat(entry, preferredFormat) {
+    function pickPrimaryFormat(entry) {
         var streams = (entry && entry.streams) || {};
-        if (preferredFormat && streams[preferredFormat]) return preferredFormat;
-        for (var i = 0; i < formatOrder.length; i++) {
-            if (streams[formatOrder[i]]) return formatOrder[i];
+        for (var i = 0; i < FORMAT_ORDER.length; i++) {
+            if (streams[FORMAT_ORDER[i]]) return FORMAT_ORDER[i];
         }
         return Object.keys(streams)[0] || 'hls';
     }
@@ -316,11 +333,6 @@
             var st = getHostStats();
             var prev = st[h] || { rtt: rtt, time: Date.now() };
             st[h] = { rtt: Math.round(prev.rtt * 0.6 + (rtt || 500) * 0.4), time: Date.now() };
-            var keys = Object.keys(st);
-            if (keys.length > 30) {
-                keys.sort(function (a, b) { return (st[a].time || 0) - (st[b].time || 0); });
-                keys.slice(0, keys.length - 30).forEach(function (k) { delete st[k]; });
-            }
             L.Storage.set('lift_host_stats_v1', st);
         } catch (_) {}
     }
@@ -359,7 +371,7 @@
                 else resolve(value);
             }
             xhr.open('GET', url, true);
-            xhr.timeout = timeout || 10000;
+            xhr.timeout = timeout || 6000;
             xhr.onload = function () {
                 if (s.closed) return finish(new Error('cancelled'));
                 if (xhr.status < 200 || xhr.status >= 300) return finish(new Error('HTTP ' + xhr.status));
@@ -384,7 +396,7 @@
         if (discoveryCache && Date.now() - discoveryCache.time < 86400000) {
             return Promise.resolve(domains(discoveryCache.hosts.join('\n')));
         }
-        return request(s, DISCOVERY, false, 3500).then(function (text) {
+        return request(s, DISCOVERY, false, 3000).then(function (text) {
             var found = domains(text);
             if (!found.length) throw new Error('empty discovery');
             discoveryCache = { time: Date.now(), hosts: found };
@@ -396,7 +408,7 @@
     function api(s, path, validate, collect) {
         var cacheKey = (collect ? 'c:' : 'f:') + path;
         var cached = responseCache[cacheKey];
-        if (cached && Date.now() - cached.time < MANIFEST_TTL) {
+        if (cached && Date.now() - cached.time < CACHE_TTL) {
             return Promise.resolve(cached.value);
         }
         return discover(s).then(function (found) {
@@ -412,7 +424,7 @@
             }
             var strategy = collect ? collectPlaylists : firstValid;
             return strategy(hosts, function (h) {
-                return request(group, h + path, true, collect ? 4500 : 7500);
+                return request(group, h + path, true, collect ? 4000 : 6000);
             }, validate).then(function (result) {
                 cleanup();
                 if (s.closed) throw new Error('cancelled');
@@ -430,16 +442,17 @@
         var baseUrl = entry.streams[format];
         var cacheKey = format + ':' + baseUrl;
         var cached = manifestCache[cacheKey];
-        if (cached && Date.now() - cached.time < MANIFEST_TTL) {
+        if (cached && Date.now() - cached.time < CACHE_TTL) {
             return Promise.resolve(cached.value);
         }
         var candidates = mediaCandidates(baseUrl, entry.mirrors);
         function next(i) {
             if (s.closed) return Promise.reject(new Error('cancelled'));
             if (i >= candidates.length) return Promise.reject(new Error('Видеосерверы Lift недоступны'));
-            return request(s, candidates[i], false, timeout || 4500).then(function (text) {
+            return request(s, candidates[i], false, timeout || 3500).then(function (text) {
                 if (format === 'hls' ? !/^\s*#EXTM3U/.test(text) : !/<MPD[\s>]/.test(text)) throw new Error('invalid manifest');
-                var res = { url: candidates[i], text: text };
+                var qualities = format === 'hls' ? parseHlsQualities(text, candidates[i]) : parseDashQualities(text, candidates[i]);
+                var res = { url: candidates[i], text: text, qualities: qualities };
                 manifestCache[cacheKey] = { time: Date.now(), value: res };
                 return res;
             }).catch(function () { return next(i + 1); });
@@ -447,17 +460,58 @@
         return next(0);
     }
 
-    function probe(s, entry, format) {
-        return readManifest(s, entry, format, 4500).then(function (result) { return result.url; });
+    function collectAllQualities(s, entry, done) {
+        var streams = (entry && entry.streams) || {};
+        var formats = FORMAT_ORDER.filter(function (f) { return Boolean(streams[f]); });
+        var merged = {};
+        var pending = formats.length;
+        var fallbackFmt = streams.hls ? 'hls' : (formats[0] || 'hls');
+        var fallbackUrl = streams[fallbackFmt] || '';
+
+        if (!pending) return done([], fallbackFmt, fallbackUrl);
+
+        formats.forEach(function (fmt) {
+            var timeout = fmt === 'hls' ? 3000 : 1800;
+            readManifest(s, entry, fmt, timeout).then(function (manifest) {
+                if (fmt === 'hls' && manifest.url) {
+                    fallbackFmt = 'hls';
+                    fallbackUrl = manifest.url;
+                }
+                var list = manifest.qualities || [];
+                list.forEach(function (q) {
+                    var prev = merged[q.label];
+                    var preferCurrent = !prev ||
+                        (q.height >= 2000 && prev.height < 2000) ||
+                        (fmt === 'hls' && prev.fmt !== 'hls' && q.height <= 1080) ||
+                        (q.fmt === prev.fmt && q.bandwidth > prev.bandwidth);
+
+                    if (preferCurrent) {
+                        merged[q.label] = {
+                            label: q.label,
+                            height: q.height,
+                            bandwidth: q.bandwidth,
+                            url: q.url,
+                            fmt: fmt
+                        };
+                    }
+                });
+            }).catch(function () {}).then(function () {
+                if (!--pending) {
+                    var arr = Object.keys(merged).map(function (k) { return merged[k]; }).sort(function (a, b) {
+                        return b.height - a.height || b.bandwidth - a.bandwidth;
+                    });
+                    done(arr, fallbackFmt, fallbackUrl);
+                }
+            });
+        });
     }
 
-    function payload(entry, chosenFormat, movie, url, trackIndex) {
-        var fmt = chosenFormat || pickFormat(entry, 'hls');
+    function payload(entry, format, movie, url, trackIndex) {
         var activeTrack = typeof trackIndex === 'number' && trackIndex >= 0 ? trackIndex : pickTrackIndex(entry.tracks);
         var title = entry.season == null ? entry.title : entry.title + ' / S' + entry.season + ' E' + entry.label;
         var hash = L.Utils.hash(['lift', movie.source || 'tmdb', movie.original_name || movie.name ? 'tv' : 'movie', movie.id || entry.key, entry.season, entry.episode].join(':'));
         return {
-            url: url || entry.streams[fmt],
+            url: url || entry.streams[format],
             title: escape(title),
             card: movie,
             season: entry.season,
@@ -476,20 +530,19 @@
     function Component(object) {
         var self = this, movie = object.movie, explorer = new L.Explorer(object);
         var scroll = new L.Scroll({ mask: true, over: true }), filter = new L.Filter(object);
-        var all = [], matches = [], rows = [], last, job, timer, focusTimer, menuLockUntil = 0;
+        var all = [], matches = [], rows = [], last, job, focusTimer, menuLockUntil = 0;
         var busy = false, stopped = false, destroyed = false, reload = false;
         var query = object.search, selectedId, manualSearch = false, menuOpenedOnce = false;
-        var infoSession, infoCache = {}, manifestQueue = [], runningManifests = 0;
         var cardKey = [movie.source || 'tmdb', movie.original_name || movie.name ? 'tv' : 'movie', movie.id || query].join(':');
         var choices = L.Storage.get('lift_choices_v2', {});
         if (!choices || typeof choices !== 'object' || Array.isArray(choices)) choices = {};
-        var saved = choices[cardKey] || {}, season = saved.season, format = saved.format || 'hls', lastKey = saved.last, lastChoice = saved.choice || null;
+        var saved = choices[cardKey] || {}, season = saved.season, lastKey = saved.last;
         if (/^\d+$/.test(String(saved.id))) selectedId = saved.id;
 
         function current() { return !destroyed && !stopped && L.Activity.active().activity === self.activity; }
         function live(s) { return current() && job === s && !s.closed; }
         function save() {
-            choices[cardKey] = { id: selectedId, season: season, format: format, last: lastKey, choice: lastChoice };
+            choices[cardKey] = { id: selectedId, season: season, last: lastKey };
             var keys = Object.keys(choices);
             while (keys.length > 200) delete choices[keys.shift()];
             L.Storage.set('lift_choices_v2', choices);
@@ -502,49 +555,9 @@
             return job;
         }
         function finish() { busy = false; self.activity.loader(false); }
-        function clear() {
-            if (infoSession) infoSession.abort();
-            clearTimeout(focusTimer);
-            manifestQueue = [];
-            runningManifests = 0;
-            scroll.clear();
-            rows = [];
-            last = null;
-        }
+        function clear() { clearTimeout(focusTimer); scroll.clear(); rows = []; last = null; }
 
-        function queueManifest(entry, fmt, node, detailFn, highPriority) {
-            var key = fmt + ':' + entry.streams[fmt];
-            if (Object.prototype.hasOwnProperty.call(infoCache, key)) {
-                node.find('.online__quality').text(detailFn(infoCache[key]));
-                return;
-            }
-            var task = { entry: entry, fmt: fmt, node: node, detailFn: detailFn, key: key };
-            if (highPriority) manifestQueue.unshift(task);
-            else manifestQueue.push(task);
-            pumpManifests();
-        }
-
-        function pumpManifests() {
-            var s = infoSession;
-            if (!s || s.closed || !current()) return;
-            while (runningManifests < 2 && manifestQueue.length) {
-                var task = manifestQueue.shift();
-                runningManifests++;
-                (function (t) {
-                    readManifest(s, t.entry, t.fmt, 2600).then(function (manifest) {
-                        if (s.closed || infoSession !== s || !current()) return;
-                        var info = manifestMetadata(manifest.text, t.fmt);
-                        infoCache[t.key] = info;
-                        t.node.find('.online__quality').text(t.detailFn(info));
-                    }).catch(function () {}).then(function () {
-                        runningManifests--;
-                        pumpManifests();
-                    });
-                })(task);
-            }
-        }
-
-        function row(title, detail, action, key, onFocusExtra) {
+        function row(title, detail, action, key) {
             var node = root.$('<div class="online selector"><div class="online__body"><div class="online__title"></div><div class="online__quality"></div></div></div>');
             node.find('.online__title').text(title);
             node.find('.online__quality').text(detail || '');
@@ -556,8 +569,7 @@
                 clearTimeout(focusTimer);
                 focusTimer = setTimeout(function () {
                     if (key != null && lastKey !== key) { lastKey = key; save(); }
-                    if (onFocusExtra) onFocusExtra();
-                }, 220);
+                }, 250);
             });
             scroll.append(node);
             rows.push(node);
@@ -577,136 +589,104 @@
             message(err.message || 'Не удалось загрузить Lift', retry);
         }
 
-        function resolveBestFormat(entry, callback) {
-            var keys = Object.keys(entry.streams || {});
-            if (keys.length <= 1) return callback(pickFormat(entry, format));
-            var s = infoSession || session();
-            var results = [], pending = keys.length, doneCalled = false;
-            var guard = setTimeout(function () {
-                if (!doneCalled) { doneCalled = true; callback(pickFormat(entry, format)); }
-            }, 1600);
-            keys.forEach(function (fmt) {
-                var cacheKey = fmt + ':' + entry.streams[fmt];
-                if (Object.prototype.hasOwnProperty.call(infoCache, cacheKey)) {
-                    results.push({ fmt: fmt, info: infoCache[cacheKey] });
-                    if (!--pending) finishResolve();
-                    return;
-                }
-                readManifest(s, entry, fmt, 1500).then(function (manifest) {
-                    var info = manifestMetadata(manifest.text, fmt);
-                    infoCache[cacheKey] = info;
-                    results.push({ fmt: fmt, info: info });
-                }).catch(function () {
-                    results.push({ fmt: fmt, info: null });
-                }).then(function () {
-                    if (!--pending) finishResolve();
-                });
-            });
-            function finishResolve() {
-                clearTimeout(guard);
-                if (doneCalled) return;
-                doneCalled = true;
-                results.sort(function (a, b) {
-                    var ai = a.info, bi = b.info;
-                    var aScore = ai ? ai.width * ai.height : 0;
-                    var bScore = bi ? bi.width * bi.height : 0;
-                    if (bScore !== aScore) return bScore - aScore;
-                    var aBit = ai ? ai.bitrate : 0;
-                    var bBit = bi ? bi.bitrate : 0;
-                    if (bBit !== aBit) return bBit - aBit;
-                    return formatOrder.indexOf(a.fmt) - formatOrder.indexOf(b.fmt);
-                });
-                callback(results[0] ? results[0].fmt : pickFormat(entry, format));
-            }
-        }
-
-        function openLaunchMenu(entry) {
+        function showQualityAndDubbing(entry) {
             if (!entry || !current() || !L.Select) return self.play(entry);
             if (Date.now() < menuLockUntil) return;
-            menuLockUntil = Date.now() + 350;
+            menuLockUntil = Date.now() + 300;
 
-            var available = formatOrder.filter(function (fmt) { return Boolean(entry.streams[fmt]); });
-            Object.keys(entry.streams || {}).forEach(function (fmt) {
-                if (available.indexOf(fmt) < 0) available.push(fmt);
-            });
-            var tracks = entry.tracks || [];
-            var uaIndex = pickTrackIndex(tracks);
-            var hasUa = uaIndex >= 0 && ukrainianScore(tracks[uaIndex].name) >= 0;
+            var s = begin();
+            collectAllQualities(s, entry, function (qualities, fallbackFmt, fallbackUrl) {
+                if (!live(s)) return;
+                finish();
+                var tracks = entry.tracks || [];
+                var uaIdx = pickTrackIndex(tracks);
+                var hasUa = uaIdx >= 0 && ukrainianScore(tracks[uaIdx].name) >= 0;
+                var best = qualities[0];
 
-            var menuItems = [
-                {
-                    title: '★ Авто: UA + найкраща якість',
-                    subtitle: hasUa ? tracks[uaIndex].name + ' · рекомендовано' : 'Перша доступна озвучка',
-                    auto: true,
-                    selected: !lastChoice || lastChoice.auto
-                }
-            ];
+                var qItems = [
+                    {
+                        title: '▶ Авто (найкраща якість)',
+                        subtitle: [
+                            best ? best.label : '',
+                            hasUa ? 'UA: ' + tracks[uaIdx].name : (tracks[0] ? tracks[0].name : '')
+                        ].filter(Boolean).join(' · '),
+                        url: best ? best.url : fallbackUrl,
+                        fmt: best ? best.fmt : fallbackFmt,
+                        auto: true,
+                        selected: true
+                    }
+                ];
 
-            available.forEach(function (fmt) {
-                var cacheKey = fmt + ':' + entry.streams[fmt];
-                var qLabel = metadataLabel(infoCache[cacheKey]);
-                var fastMark = getHostStats()[host(entry.streams[fmt])] ? ' · ⚡' : '';
-                if (tracks.length) {
-                    tracks.forEach(function (tr, idx) {
-                        var isUa = ukrainianScore(tr.name) >= 0;
-                        var isSaved = lastChoice && !lastChoice.auto && lastChoice.format === fmt && lastChoice.trackIndex === idx;
-                        menuItems.push({
-                            title: (isUa ? '★ ' : '') + (formatLabels[fmt] || fmt) + ' · ' + tr.name,
-                            subtitle: [qLabel, fastMark.replace(/^ · /, '')].filter(Boolean).join(' · '),
-                            format: fmt,
-                            trackIndex: idx,
-                            selected: Boolean(isSaved)
-                        });
+                qualities.forEach(function (q) {
+                    var subs = [];
+                    if (q.bandwidth) subs.push((q.bandwidth / 1000000).toFixed(1) + ' Мбіт/с');
+                    if (q.label === '4K' && q.fmt !== 'hls') subs.push('DASH');
+                    qItems.push({
+                        title: q.label,
+                        subtitle: subs.join(' · '),
+                        url: q.url,
+                        fmt: q.fmt
                     });
-                } else {
-                    var isSavedNoTrack = lastChoice && !lastChoice.auto && lastChoice.format === fmt;
-                    menuItems.push({
-                        title: (formatLabels[fmt] || fmt) + fastMark,
-                        subtitle: qLabel,
-                        format: fmt,
-                        trackIndex: -1,
-                        selected: Boolean(isSavedNoTrack)
-                    });
-                }
-            });
+                });
 
-            L.Select.show({
-                title: entry.title || 'Вибір якості та дубляжу',
-                items: menuItems,
-                onSelect: function (choice) {
-                    L.Select.hide();
-                    if (!choice) return self.activate();
-                    if (choice.auto) {
-                        lastChoice = { auto: true };
-                        resolveBestFormat(entry, function (bestFmt) {
-                            format = bestFmt;
-                            save();
-                            self.play(entry, hasUa ? uaIndex : 0, bestFmt);
-                        });
+                function chooseDubbing(chosenFmt, chosenUrl) {
+                    if (tracks.length <= 1) {
+                        self.play(entry, chosenFmt, chosenUrl, tracks.length ? 0 : -1);
                         return;
                     }
-                    lastChoice = { auto: false, format: choice.format, trackIndex: choice.trackIndex };
-                    format = choice.format;
-                    save();
-                    self.play(entry, choice.trackIndex, choice.format);
-                },
-                onBack: function () {
-                    L.Select.hide();
-                    self.activate();
+                    var tItems = tracks.map(function (t, idx) {
+                        var isUa = ukrainianScore(t.name) >= 0;
+                        return {
+                            title: (isUa ? '★ ' : '') + t.name,
+                            subtitle: isUa ? 'Українська' : '',
+                            index: idx,
+                            selected: idx === (hasUa ? uaIdx : 0)
+                        };
+                    });
+                    L.Select.show({
+                        title: 'Дубляж',
+                        items: tItems,
+                        onSelect: function (tr) {
+                            L.Select.hide();
+                            self.play(entry, chosenFmt, chosenUrl, tr ? tr.index : 0);
+                        },
+                        onBack: function () {
+                            L.Select.hide();
+                            self.activate();
+                        }
+                    });
                 }
+
+                if (!qualities.length) {
+                    chooseDubbing(fallbackFmt, fallbackUrl);
+                    return;
+                }
+
+                L.Select.show({
+                    title: 'Якість відео',
+                    items: qItems,
+                    onSelect: function (q) {
+                        L.Select.hide();
+                        if (!q) return self.activate();
+                        if (q.auto) {
+                            self.play(entry, q.fmt, q.url, hasUa ? uaIdx : 0);
+                            return;
+                        }
+                        chooseDubbing(q.fmt, q.url);
+                    },
+                    onBack: function () {
+                        L.Select.hide();
+                        self.activate();
+                    }
+                });
             });
         }
 
         function updateFilters() {
             var seasons = unique(all.map(function (e) { return e.season; }));
             if (seasons.indexOf(season) < 0) season = seasons[0];
-            var available = unique([].concat.apply([], all.filter(function (e) { return e.season === season; }).map(function (e) { return Object.keys(e.streams); })));
-            if (available.indexOf(format) < 0) format = pickFormat({ streams: all.reduce(function (acc, e) {
-                if (e.season === season) Object.keys(e.streams).forEach(function (k) { acc[k] = 1; });
-                return acc;
-            }, {}) }, 'hls');
-            filter.set('sort', available.map(function (f) { return { title: formatLabels[f] || f, format: f, selected: f === format }; }));
-            filter.chosen('sort', format ? [formatLabels[format] || format] : []);
+            filter.set('sort', []);
+            filter.chosen('sort', []);
             filter.set('filter', seasons.length && seasons[0] != null ? seasons.map(function (n) {
                 return { title: 'Сезон ' + n, stype: 'season', season: n, selected: n === season };
             }) : []);
@@ -716,40 +696,32 @@
         function drawEntries() {
             clear();
             updateFilters();
-            infoSession = session();
-            var renderingFormat = format;
-            var list = all.filter(function (e) { return e.season === season && e.streams[format]; });
+            var list = all.filter(function (e) { return e.season === season; });
             var nextKey = null;
             for (var i = 0; i < list.length; i++) {
                 var k = list[i].key || (list[i].season + ':' + list[i].episode);
-                var p = payload(list[i], format, movie);
+                var p = payload(list[i], pickPrimaryFormat(list[i]), movie);
                 if (Number(p.timeline.percent || 0) < 90) { nextKey = k; break; }
             }
 
-            list.forEach(function (entry, idx) {
+            list.forEach(function (entry) {
                 var key = entry.key || (entry.season + ':' + entry.episode);
-                var play = payload(entry, format, movie);
+                var play = payload(entry, pickPrimaryFormat(entry), movie);
                 var pct = Number(play.timeline.percent || 0);
                 var status = pct >= 90 ? 'Просмотрено' : (list.length > 1 && key === nextKey && pct > 0 ? 'Далі' : '');
-                var details = [status, entry.season == null ? '' : entry.title, formatLabels[format]];
                 var voices = entry.tracks.map(function (t) { return t.name; }).join(' / ');
-                function detail(info) { return details.concat([metadataLabel(info), voices]).filter(Boolean).join(' · '); }
-                var cached = Object.prototype.hasOwnProperty.call(infoCache, renderingFormat + ':' + entry.streams[renderingFormat]);
+                var details = [status, entry.season == null ? '' : entry.title, voices].filter(Boolean).join(' · ');
                 var node = row(
-                    entry.season == null ? entry.title : 'Серия ' + entry.label,
-                    detail(cached ? infoCache[renderingFormat + ':' + entry.streams[renderingFormat]] : null),
-                    function () { openLaunchMenu(entry); },
-                    key,
-                    function () { queueManifest(entry, renderingFormat, node, detail, true); }
+                    entry.season == null ? entry.title : 'Серія ' + entry.label,
+                    details,
+                    function () { showQualityAndDubbing(entry); },
+                    key
                 );
                 if (L.Timeline.render) node.append(L.Timeline.render(play.timeline));
-                if (idx < 4 || String(key) === String(lastKey)) {
-                    queueManifest(entry, renderingFormat, node, detail, String(key) === String(lastKey));
-                }
             });
 
             if (selectedId) {
-                row('Інший реліз / Пошук Lift', 'Переобрати картку або змінити запит', function () {
+                row('Інший реліз / Пошук Lift', 'Переобрати картку', function () {
                     self.search(query);
                 }, '__lift_reselect__');
             }
@@ -759,7 +731,7 @@
 
             if (!menuOpenedOnce && !manualSearch && list.length === 1 && list[0].season == null) {
                 menuOpenedOnce = true;
-                setTimeout(function () { if (current()) openLaunchMenu(list[0]); }, 60);
+                setTimeout(function () { if (current()) showQualityAndDubbing(list[0]); }, 30);
             }
         }
 
@@ -771,7 +743,6 @@
                 row(item.name, [item.year, item.origin_name, item.quality].filter(Boolean).join(' · '), function () {
                     selectedId = item.id;
                     lastKey = null;
-                    lastChoice = null;
                     menuOpenedOnce = false;
                     save();
                     self.load();
@@ -820,29 +791,20 @@
             }).catch(function (err) { error(s, err, self.load); });
         };
 
-        this.play = function (entry, trackIndex, forcedFormat) {
+        this.play = function (entry, fmt, url, trackIndex) {
             if (busy || !current()) return;
-            if (infoSession) infoSession.abort();
             lastKey = entry.key || (entry.season + ':' + entry.episode);
             save();
             addToHistory(movie);
-            var s = begin(), chosenFormat = pickFormat(entry, forcedFormat || format), chosenTrack = typeof trackIndex === 'number' ? trackIndex : pickTrackIndex(entry.tracks);
-            probe(s, entry, chosenFormat).then(function (url) {
-                if (!live(s)) return;
-                finish();
-                var first = payload(entry, chosenFormat, movie, url, chosenTrack);
-                var list = all.filter(function (e) { return e.season === entry.season && e.streams[chosenFormat]; }).map(function (e) {
-                    return payload(e, chosenFormat, movie, e === entry ? url : undefined, chosenTrack);
-                });
-                if (list.length > 1) first.playlist = list;
-                L.Player.play(first);
-                L.Player.playlist(list);
-            }).catch(function (err) {
-                if (!live(s)) return;
-                finish();
-                L.Noty.show(escape(err.message));
-                drawEntries();
+            var chosenFormat = fmt || pickPrimaryFormat(entry);
+            var chosenTrack = typeof trackIndex === 'number' ? trackIndex : pickTrackIndex(entry.tracks);
+            var first = payload(entry, chosenFormat, movie, url, chosenTrack);
+            var list = all.filter(function (e) { return e.season === entry.season; }).map(function (e) {
+                return payload(e, pickPrimaryFormat(e), movie, e === entry ? url : undefined, chosenTrack);
             });
+            if (list.length > 1) first.playlist = list;
+            L.Player.play(first);
+            L.Player.playlist(list);
         };
 
         this.create = function () {
@@ -850,20 +812,15 @@
             explorer.appendHead(filter.render());
             explorer.appendFiles(scroll.render());
             scroll.minus(explorer.render().find('.explorer__files-head'));
-            filter.render().find('.filter--sort span').text('Формат');
+            filter.render().find('.filter--sort').hide();
             filter.render().find('.filter--filter span').text('Сезон');
             filter.render().find('.filter--filter').off('hover:enter').on('hover:enter', function () { filter.show('Сезон', 'filter'); });
-            filter.render().find('.filter--search span').text('Поиск Lift');
+            filter.render().find('.filter--search span').text('Пошук Lift');
             filter.onSearch = self.search;
             filter.onBack = function () { self.start(); };
             filter.onSelect = function (type, a) {
-                if (job) job.abort();
-                finish();
-                if (type === 'sort') format = a.format;
-                else if (a.stype === 'season') { season = a.season; lastKey = null; }
-                drawEntries();
-                clearTimeout(timer);
-                timer = setTimeout(function () { if (current()) { L.Select.hide(); self.start(); } }, 0);
+                if (a.stype === 'season') { season = a.season; lastKey = null; drawEntries(); }
+                setTimeout(function () { if (current()) { L.Select.hide(); self.start(); } }, 0);
             };
             if (selectedId) self.load(); else self.search();
             return self.render();
@@ -898,8 +855,8 @@
         this.pause = function () { self.stop(); };
         this.stop = function () {
             stopped = true; reload = reload || busy; busy = false;
-            clearTimeout(timer); clearTimeout(focusTimer);
-            if (job) job.abort(); if (infoSession) infoSession.abort();
+            clearTimeout(focusTimer);
+            if (job) job.abort();
         };
         this.destroy = function () { self.stop(); destroyed = true; filter.destroy(); scroll.destroy(); explorer.destroy(); };
     }
