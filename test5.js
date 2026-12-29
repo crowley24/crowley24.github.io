@@ -1,90 +1,59 @@
 
 /*
- * Lift AutoPlay v1.3.1
- * Automatic playback from Lift in Lampa
+ * Lift AutoPlay v1.0
+ * Based on Lift for Lampa v0.2.4
  *
- * Fixed in v1.3.1:
- * - Recognizes malformed DASH language codes r10-r99.
- * - Maps DASH tracks to Lift audio.names by numeric suffix.
- * - Uses HLS metadata as a positional fallback when DASH labels are incomplete.
- * - Never uses DASH Representation ID as audio_index.
- * - Preserves actual manifest audio position for external players.
- * - Keeps hidden/service tracks filtered.
+ * Features:
+ * - Ukrainian audio priority
+ * - Automatic quality selection
+ * - HLS / DASH manifest inspection
+ * - Per-movie saved preferences
+ * - Manual stream and format selection
+ * - Discovery cache and preferred server
+ * - TV / mobile Lampa interface
+ * - Movies, TV seasons and episodes
+ * - Subtitles and Lampa history
  *
- * Preserved:
- * - Automatic movie search
- * - Exact title/year matching
- * - Automatic playlist retrieval
- * - HLS / DASH VP9 / DASH AV1
- * - Manifest resolution detection
- * - DASH audio metadata inspection
- * - HLS audio group inspection
- * - Audio names from Lift API
- * - audio.order support
- * - audio.visible support
- * - Hidden/service track filtering
- * - Lampa translate.tracks language mapping
- * - Server discovery and fallback mirrors
- * - Preferred server cache
- * - Playback error handling
- * - Detailed diagnostics log
- * - Copy diagnostics to clipboard
- *
- * Standalone plugin. No remote code.
+ * Standalone script. No remote code or native bridge.
  */
-
 (function (root) {
     'use strict';
 
-    var VERSION = '1.3.1';
-
-    if (root.lampa_lift_autoplay_ready) return;
-    root.lampa_lift_autoplay_ready = true;
-
+    var VERSION = '1.0.0';
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
+    var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
 
-    var FALLBACK =
-        'twemd.ws\n' +
-        'faphz.com\n' +
-        'lateremb.ws\n' +
-        'embandr.ws\n' +
-        'niteface.ws\n' +
-        'tfil.net';
+    var SETTINGS_KEY = 'lift_autoplay_settings_v1';
+    var CHOICES_KEY = 'lift_autoplay_choices_v1';
+    var DOMAINS_KEY = 'lift_domains_v1';
 
-    var L;
-    var installed = false;
-    var tries = 0;
-    var preferred = '';
-    var discoveryCache = null;
-    var activeSessions = [];
-    var lastDiagnostic = null;
-
-    var buttonClass = 'view--lift-autoplay';
-    var logButtonClass = 'view--lift-diagnostic';
-
-    var FORMAT_PRIORITY = {
-        dash_av1: 3,
-        dash_vp9: 2,
-        hls: 1
+    var DEFAULT_SETTINGS = {
+        autoplay: true,
+        ukrainianFirst: true,
+        rememberAudio: true,
+        rememberQuality: true,
+        preferredFormat: 'auto',
+        minQuality: 0,
+        maxQuality: 0,
+        showAll: true
     };
 
     function unique(items) {
-        return items.filter(function (item, index) {
-            return items.indexOf(item) === index;
+        return items.filter(function (x, i) {
+            return items.indexOf(x) === i;
         });
     }
 
     function escape(value) {
-        return String(value == null ? '' : value)
-            .replace(/[&<>"']/g, function (c) {
-                return {
-                    '&': '&amp;',
-                    '<': '&lt;',
-                    '>': '&gt;',
-                    '"': '&quot;',
-                    "'": '&#39;'
-                }[c];
-            });
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+            return {
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;'
+            }[c];
+        });
     }
 
     function host(value) {
@@ -96,65 +65,36 @@
     }
 
     function domains(text) {
-        return unique(
-            String(text || '').split(/\s+/).map(function (item) {
-                var h = host(item);
-
-                if (!h) return '';
-
-                return 'https://' +
-                    (h.indexOf('api.') === 0 ? h : 'api.' + h);
-            }).filter(Boolean)
-        );
+        return unique(String(text || '').split(/\s+/).map(function (s) {
+            var h = host(s);
+            return h ? 'https://' + (h.indexOf('api.') === 0 ? h : 'api.' + h) : '';
+        }).filter(Boolean));
     }
 
     function mediaURL(value) {
-        if (typeof value !== 'string' ||
-            !/^https?:\/\//i.test(value)) return '';
+        if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return '';
 
         try {
             var u = new URL(value);
-
-            if (!u.hostname || u.username || u.password) return '';
-
-            return value;
-        } catch (e) {
+            return u.hostname && !u.username && !u.password ? value : '';
+        } catch (_) {
             return '';
-        }
-    }
-
-    function safeURL(value) {
-        if (!value) return '';
-
-        try {
-            var u = new URL(value);
-            return u.origin + u.pathname;
-        } catch (e) {
-            return String(value).split('?')[0].split('#')[0];
         }
     }
 
     function mediaCandidates(url, mirrors) {
         if (!mediaURL(url)) return [];
 
-        return unique([url].concat(
-            (Array.isArray(mirrors) ? mirrors : []).map(function (item) {
-                var h = host(item);
-
-                return h ? url.replace(
-                    /^(https?:\/\/)[^/]+/,
-                    '$1' + h
-                ) : '';
-            }).filter(Boolean)
-        ));
+        return unique([url].concat((Array.isArray(mirrors) ? mirrors : []).map(function (h) {
+            h = host(h);
+            return h ? url.replace(/^(https?:\/\/)[^/]+/, '$1' + h) : '';
+        }).filter(Boolean)));
     }
 
     function normalizeTitle(value) {
         var title = String(value || '').toLowerCase();
 
-        if (title.normalize) {
-            title = title.normalize('NFKC');
-        }
+        if (title.normalize) title = title.normalize('NFKC');
 
         return title
             .replace(/ё/g, 'е')
@@ -162,432 +102,32 @@
             .trim();
     }
 
-    function createDiagnostic(movie) {
-        return {
-            plugin: 'Lift AutoPlay',
-            version: VERSION,
-            created_at: new Date().toISOString(),
-
-            movie: {
-                title: movie.title || movie.name || '',
-                original_title: movie.original_title ||
-                    movie.original_name || '',
-                year: String(
-                    movie.release_date ||
-                    movie.first_air_date ||
-                    movie.year ||
-                    ''
-                ).slice(0, 4),
-                id: movie.id || null,
-                media_type: movie.media_type || null
-            },
-
-            preferred_server: preferred || null,
-            requests: [],
-            searches: [],
-            playlist: null,
-            matched_item: null,
-            selected_entry: null,
-            manifests: [],
-            selected_stream: null,
-            audio_menu: null,
-            selected_audio: null,
-            player_payload: null,
-            errors: []
-        };
-    }
-
-    function diagnosticError(s, stage, error) {
-        if (!s || !s.log) return;
-
-        s.log.errors.push({
-            time: new Date().toISOString(),
-            stage: stage,
-            message: error && error.message
-                ? error.message
-                : String(error || 'Unknown error')
-        });
-
-        lastDiagnostic = s.log;
-    }
-
-    function playlistDiagnostic(data) {
-        var result = {
-            title: data && data.title || null,
-            video_domains: Array.isArray(data && data.video_domains)
-                ? data.video_domains.map(function (item) {
-                    return host(item) || String(item);
-                })
-                : [],
-            entries: []
-        };
-
-        function add(item, season) {
-            if (!item || typeof item !== 'object') return;
-
-            var audio = item.audio || {};
-            var streams = item.streams || {};
-
-            result.entries.push({
-                title: item.title || null,
-                id: item.id || null,
-                video_key: item.video_key || null,
-                season: season == null ? null : season,
-                episode: item.episode == null ? null : item.episode,
-                episode_label: item.episode_label || null,
-
-                audio: {
-                    names: Array.isArray(audio.names)
-                        ? audio.names.slice()
-                        : [],
-                    order: Array.isArray(audio.order)
-                        ? audio.order.slice()
-                        : null,
-                    visible: Array.isArray(audio.visible)
-                        ? audio.visible.slice()
-                        : null,
-                    raw: audio
-                },
-
-                streams: {
-                    hls: safeURL(streams.hls),
-                    dash_vp9: safeURL(streams.dash_vp9),
-                    dash_av1: safeURL(streams.dash_av1)
-                }
-            });
-        }
-
-        if (data && data.streams) {
-            add(data, null);
-        } else if (data && Array.isArray(data.seasons)) {
-            data.seasons.forEach(function (season) {
-                if (season && Array.isArray(season.episodes)) {
-                    season.episodes.forEach(function (episode) {
-                        add(episode, Number(season.season || 1));
-                    });
-                }
-            });
-        }
-
-        return result;
-    }
-
-    function captureApiResponse(s, path, server, data, value) {
-        if (!s || !s.log) return;
-
-        s.log.requests.push({
-            time: new Date().toISOString(),
-            server: safeURL(server),
-            path: path,
-            status: 'success'
-        });
-
-        if (path.indexOf('/search?') === 0) {
-            var items = data && Array.isArray(data.items)
-                ? data.items
-                : [];
-
-            s.log.searches.push({
-                server: safeURL(server),
-                query: (function () {
-                    try {
-                        return decodeURIComponent(
-                            path.split('q=')[1] || ''
-                        );
-                    } catch (e) {
-                        return path;
-                    }
-                })(),
-
-                total_items: items.length,
-
-                items: items.slice(0, 50).map(function (item) {
-                    return {
-                        id: item && item.id || null,
-                        name: item && item.name || null,
-                        origin_name: item && item.origin_name || null,
-                        year: item && item.year || null,
-                        type: item && item.type || null
-                    };
-                })
-            });
-        }
-
-        if (path.indexOf('/playlist?') === 0) {
-            s.log.playlist = playlistDiagnostic(data);
-        }
-
-        lastDiagnostic = s.log;
-    }
-
-    function session() {
-        var s = {
-            closed: false,
-            pending: [],
-            log: null
-        };
-
-        s.abort = function () {
-            if (s.closed) return;
-
-            s.closed = true;
-
-            s.pending.slice().forEach(function (xhr) {
-                try {
-                    xhr.abort();
-                } catch (e) {}
-            });
-
-            s.pending = [];
-        };
-
-        return s;
-    }
-
-    function request(s, url, json, timeout) {
-        return new Promise(function (resolve, reject) {
-            if (s.closed) {
-                return reject(new Error('Запрос отменён'));
-            }
-
-            var xhr = new XMLHttpRequest();
-            var finished = false;
-
-            s.pending.push(xhr);
-
-            function finish(error, value) {
-                if (finished) return;
-
-                finished = true;
-
-                var index = s.pending.indexOf(xhr);
-
-                if (index >= 0) {
-                    s.pending.splice(index, 1);
-                }
-
-                if (error) reject(error);
-                else resolve(value);
-            }
-
-            xhr.open('GET', url, true);
-            xhr.timeout = timeout || 10000;
-
-            xhr.onload = function () {
-                if (s.closed) {
-                    return finish(new Error('Запрос отменён'));
-                }
-
-                if (xhr.status < 200 || xhr.status >= 300) {
-                    return finish(new Error('HTTP ' + xhr.status));
-                }
-
-                try {
-                    finish(
-                        null,
-                        json ? JSON.parse(xhr.responseText) : xhr.responseText
-                    );
-                } catch (e) {
-                    finish(new Error('Некорректный ответ Lift'));
-                }
-            };
-
-            xhr.onerror = function () {
-                finish(new Error('Ошибка сети'));
-            };
-
-            xhr.ontimeout = function () {
-                finish(new Error('Тайм-аут соединения'));
-            };
-
-            xhr.onabort = function () {
-                finish(new Error('Запрос отменён'));
-            };
-
-            xhr.send();
-        });
-    }
-
-    function discover(s) {
-        if (!discoveryCache) {
-            var saved = L.Storage.get('lift_autoplay_domains', {});
-
-            if (
-                saved &&
-                Date.now() - saved.time < 86400000 &&
-                Array.isArray(saved.hosts)
-            ) {
-                discoveryCache = saved;
-            }
-        }
-
-        if (
-            discoveryCache &&
-            Date.now() - discoveryCache.time < 86400000
-        ) {
-            return Promise.resolve(
-                domains(discoveryCache.hosts.join('\n'))
-            );
-        }
-
-        return request(s, DISCOVERY, false, 5000)
-            .then(function (text) {
-                var found = domains(text);
-
-                if (!found.length) {
-                    throw new Error('Список серверов пуст');
-                }
-
-                discoveryCache = {
-                    time: Date.now(),
-                    hosts: found
-                };
-
-                L.Storage.set(
-                    'lift_autoplay_domains',
-                    discoveryCache
-                );
-
-                return found;
-            })
-            .catch(function () {
-                return [];
-            });
-    }
-
-    function firstValid(hosts, requestFn, validate, onValid) {
-        return new Promise(function (resolve, reject) {
-            if (!hosts.length) {
-                return reject(new Error('Нет серверов Lift'));
-            }
-
-            var remaining = hosts.length;
-            var settled = false;
-
-            hosts.forEach(function (h) {
-                Promise.resolve()
-                    .then(function () {
-                        return requestFn(h);
-                    })
-                    .then(function (data) {
-                        if (settled) return;
-
-                        var value = validate(data);
-
-                        if (onValid) {
-                            onValid(h, data, value);
-                        }
-
-                        settled = true;
-
-                        resolve({
-                            host: h,
-                            value: value
-                        });
-                    })
-                    .catch(function () {
-                        remaining--;
-
-                        if (!remaining && !settled) {
-                            reject(
-                                new Error('Серверы Lift недоступны')
-                            );
-                        }
-                    });
-            });
-        });
-    }
-
-    function api(s, path, validate) {
-        return discover(s).then(function (found) {
-            if (s.closed) {
-                throw new Error('Запрос отменён');
-            }
-
-            var hosts = unique(
-                (preferred ? [preferred] : [])
-                    .concat(found)
-                    .concat(domains(FALLBACK))
-            );
-
-            var group = session();
-
-            var controller = {
-                abort: group.abort
-            };
-
-            s.pending.push(controller);
-
-            function cleanup() {
-                group.abort();
-
-                var index = s.pending.indexOf(controller);
-
-                if (index >= 0) {
-                    s.pending.splice(index, 1);
-                }
-            }
-
-            return firstValid(
-                hosts,
-                function (h) {
-                    return request(
-                        group,
-                        h + path,
-                        true,
-                        10000
-                    );
-                },
-                validate,
-                function (h, data, value) {
-                    captureApiResponse(s, path, h, data, value);
-                }
-            ).then(function (result) {
-                cleanup();
-
-                if (s.closed) {
-                    throw new Error('Запрос отменён');
-                }
-
-                preferred = result.host;
-
-                if (s.log) {
-                    s.log.preferred_server = preferred;
-                }
-
-                return result.value;
-            }).catch(function (error) {
-                cleanup();
-                throw error;
-            });
-        });
-    }
-
     function searchItems(data) {
         if (!data || !Array.isArray(data.items)) {
             throw new Error('Некорректный ответ поиска Lift');
         }
 
-        return data.items.filter(function (item) {
-            return item &&
-                /^\d+$/.test(String(item.id)) &&
-                Number(item.id) > 0 &&
-                typeof item.name === 'string';
+        return data.items.filter(function (x) {
+            return x &&
+                /^\d+$/.test(String(x.id)) &&
+                Number(x.id) > 0 &&
+                typeof x.name === 'string';
         });
     }
 
     function matchMovie(items, movie) {
+        var tv = movie.media_type === 'tv' ||
+            (movie.media_type !== 'movie' &&
+                Boolean(movie.first_air_date || movie.original_name ||
+                    (movie.name && !movie.title)));
+
         var year = String(
-            movie.release_date ||
-            movie.year ||
-            ''
+            (tv ? movie.first_air_date : movie.release_date) || movie.year || ''
         ).slice(0, 4);
 
         if (!/^[12]\d{3}$/.test(year)) return null;
 
-        var original = normalizeTitle(
-            movie.original_title || movie.original_name
-        );
+        var original = normalizeTitle(movie.original_title || movie.original_name);
 
         var titles = unique([
             normalizeTitle(movie.title),
@@ -595,115 +135,33 @@
             original
         ].filter(Boolean));
 
-        var tv = movie.media_type === 'tv' ||
-            Boolean(movie.first_air_date || movie.original_name);
+        var seen = {};
 
-        var allowedTypes = tv ? [3, 5, 7] : [1, 2, 6];
+        var exact = items.filter(function (item) {
+            var knownType = (tv ? [3, 5, 7] : [1, 2, 6])
+                .indexOf(Number(item.type)) >= 0;
 
-        var matches = items.filter(function (item) {
-            if (String(item.year) !== year) return false;
-
-            if (allowedTypes.indexOf(Number(item.type)) < 0) {
+            if (!knownType || String(item.year) !== year || seen[item.id]) {
                 return false;
             }
 
             var itemOriginal = normalizeTitle(item.origin_name);
 
-            if (
-                original &&
-                itemOriginal &&
-                original !== itemOriginal
-            ) {
+            if (original && itemOriginal && original !== itemOriginal) {
                 return false;
             }
 
-            var itemTitle = normalizeTitle(item.name);
-
-            return titles.indexOf(itemTitle) >= 0 ||
+            var titleMatch =
+                titles.indexOf(normalizeTitle(item.name)) >= 0 ||
                 (itemOriginal && titles.indexOf(itemOriginal) >= 0);
+
+            if (!titleMatch) return false;
+
+            seen[item.id] = true;
+            return true;
         });
 
-        return matches.length === 1 ? matches[0] : null;
-    }
-
-    function processAudio(audio) {
-        audio = audio || {};
-
-        var names = Array.isArray(audio.names)
-            ? audio.names
-            : [];
-
-        var order = Array.isArray(audio.order)
-            ? audio.order
-            : null;
-
-        var visible = Array.isArray(audio.visible)
-            ? audio.visible
-            : null;
-
-        var indexes = [];
-
-        if (order && order.length) {
-            order.forEach(function (index) {
-                index = Number(index);
-
-                if (
-                    isFinite(index) &&
-                    Math.floor(index) === index &&
-                    index >= 0 &&
-                    index < names.length &&
-                    indexes.indexOf(index) < 0
-                ) {
-                    indexes.push(index);
-                }
-            });
-
-            for (var i = 0; i < names.length; i++) {
-                if (indexes.indexOf(i) < 0) {
-                    indexes.push(i);
-                }
-            }
-        } else {
-            for (var j = 0; j < names.length; j++) {
-                indexes.push(j);
-            }
-        }
-
-        var tracks = [];
-        var hidden = [];
-
-        indexes.forEach(function (index, position) {
-            var rawName = String(names[index] || '').trim();
-
-            var isVisible = !visible ||
-                visible[index] !== false;
-
-            var isServiceName =
-                /^visible$/i.test(rawName);
-
-            var item = {
-                id: index,
-                order: position,
-                name: rawName,
-                visible: isVisible,
-                service: isServiceName
-            };
-
-            if (!rawName || !isVisible || isServiceName) {
-                hidden.push(item);
-                return;
-            }
-
-            tracks.push(item);
-        });
-
-        return {
-            tracks: tracks,
-            hidden: hidden,
-            original_names: names.slice(),
-            original_order: order ? order.slice() : null,
-            original_visible: visible ? visible.slice() : null
-        };
+        return exact.length === 1 ? exact[0] : null;
     }
 
     function entries(data) {
@@ -716,1255 +174,1686 @@
         function add(item, season) {
             if (!item || typeof item !== 'object') return;
 
-            var streams = item.streams || {};
-            var available = {};
+            var streams = {};
 
             ['hls', 'dash_vp9', 'dash_av1'].forEach(function (key) {
-                var url = mediaURL(streams[key]);
+                var url = mediaURL((item.streams || {})[key]);
 
-                if (url) available[key] = url;
+                if (url) streams[key] = url;
             });
 
-            if (!Object.keys(available).length) return;
+            if (!Object.keys(streams).length) return;
 
             var audio = item.audio || {};
-            var processedAudio = processAudio(audio);
-
-            var subtitles = (Array.isArray(item.cc) ? item.cc : [])
-                .filter(function (sub) {
-                    return sub && mediaURL(sub.url);
-                })
-                .map(function (sub) {
-                    return {
-                        label: String(sub.name || 'Субтитры'),
-                        url: sub.url
-                    };
-                });
 
             result.push({
                 key: String(item.video_key || item.id || ''),
                 title: String(item.title || data.title || 'Lift'),
                 season: season,
-                episode: season == null
-                    ? null
-                    : String(item.episode == null ? '' : item.episode),
+                episode: season == null ? null : String(
+                    item.episode == null ? '' : item.episode
+                ),
                 label: String(item.episode_label || item.episode || ''),
-                streams: available,
-                tracks: processedAudio.tracks,
-                hidden_tracks: processedAudio.hidden,
-
-                audio_source: {
-                    names: processedAudio.original_names,
-                    order: processedAudio.original_order,
-                    visible: processedAudio.original_visible
-                },
-
-                subtitles: subtitles,
-
-                mirrors: Array.isArray(data.video_domains)
-                    ? data.video_domains
-                    : []
+                streams: streams,
+                mirrors: Array.isArray(data.video_domains) ? data.video_domains : [],
+                subtitles: (Array.isArray(item.cc) ? item.cc : [])
+                    .filter(function (s) {
+                        return s && mediaURL(s.url);
+                    })
+                    .map(function (s) {
+                        return {
+                            label: String(s.name || 'Субтитры'),
+                            url: s.url
+                        };
+                    }),
+                tracks: (Array.isArray(audio.names) ? audio.names : [])
+                    .map(function (name) {
+                        return {name: String(name)};
+                    }),
+                audioNames: (Array.isArray(audio.names) ? audio.names : [])
+                    .map(function (name) {
+                        return String(name);
+                    })
             });
         }
 
         if (data.streams) {
             add(data, null);
         } else if (Array.isArray(data.seasons)) {
-            data.seasons.forEach(function (season) {
+            data.seasons.forEach(function (s) {
                 if (
-                    season &&
-                    Array.isArray(season.episodes)
+                    s &&
+                    Array.isArray(s.episodes) &&
+                    /^\d+$/.test(String(s.season == null ? 1 : s.season))
                 ) {
-                    season.episodes.forEach(function (episode) {
-                        add(
-                            episode,
-                            Number(season.season || 1)
-                        );
+                    s.episodes.forEach(function (e) {
+                        add(e, Number(s.season == null ? 1 : s.season));
                     });
                 }
             });
         }
 
         if (!result.length) {
-            throw new Error('В Lift нет доступного видео');
+            throw new Error('В плейлисте Lift нет доступных видео');
         }
 
         return result;
     }
 
-    /*
-     * HLS
-     */
+    function firstValid(hosts, request, validate) {
+        return new Promise(function (resolve, reject) {
+            if (!hosts.length) {
+                return reject(new Error('Нет доступных серверов Lift'));
+            }
 
-    function parseHLSAttributes(line) {
-        var attrs = {};
-        var re = /([A-Z0-9-]+)=(?:"((?:[^"\\]|\\.)*)"|([^,]*))/g;
-        var match;
+            var remaining = hosts.length;
 
-        while ((match = re.exec(line || ''))) {
-            attrs[match[1]] =
-                match[2] == null
-                    ? String(match[3] || '').trim()
-                    : match[2].replace(/\\"/g, '"');
-        }
-
-        return attrs;
-    }
-
-    function inspectHLS(text) {
-        var lines = String(text || '').split(/\r?\n/);
-
-        var audioGroups = [];
-        var variants = [];
-        var mediaPlaylist = false;
-
-        lines.forEach(function (line) {
-            line = line.trim();
-
-            if (line.indexOf('#EXT-X-MEDIA:') === 0) {
-                var media = parseHLSAttributes(
-                    line.substring('#EXT-X-MEDIA:'.length)
-                );
-
-                if (media.TYPE === 'AUDIO') {
-                    audioGroups.push({
-                        group_id: media['GROUP-ID'] || null,
-                        name: media.NAME || null,
-                        language: media.LANGUAGE || null,
-                        default: media.DEFAULT || null,
-                        autoselect: media.AUTOSELECT || null,
-                        channels: media.CHANNELS || null,
-                        uri: safeURL(media.URI || '')
+            hosts.forEach(function (h) {
+                Promise.resolve()
+                    .then(function () {
+                        return request(h);
+                    })
+                    .then(function (data) {
+                        resolve({
+                            host: h,
+                            value: validate(data)
+                        });
+                    })
+                    .catch(function () {
+                        if (!--remaining) {
+                            reject(new Error('Серверы Lift не ответили. Попробуйте позже.'));
+                        }
                     });
-                }
-            }
-
-            if (line.indexOf('#EXT-X-STREAM-INF:') === 0) {
-                var attrs = parseHLSAttributes(
-                    line.substring('#EXT-X-STREAM-INF:'.length)
-                );
-
-                var size = /^(\d+)x(\d+)$/i.exec(
-                    attrs.RESOLUTION || ''
-                );
-
-                variants.push({
-                    width: size ? Number(size[1]) : 0,
-                    height: size ? Number(size[2]) : 0,
-                    bitrate: Number(attrs.BANDWIDTH || 0),
-                    codecs: attrs.CODECS || null,
-                    audio_group: attrs.AUDIO || null
-                });
-            }
-
-            if (
-                line.indexOf('#EXTINF:') === 0 ||
-                line.indexOf('#EXT-X-TARGETDURATION:') === 0
-            ) {
-                mediaPlaylist = true;
-            }
-        });
-
-        variants.sort(function (a, b) {
-            return b.width * b.height - a.width * a.height ||
-                b.bitrate - a.bitrate;
-        });
-
-        return {
-            audio_tracks: audioGroups,
-            variants: variants,
-            media_playlist: mediaPlaylist,
-            master_playlist: variants.length > 0
-        };
-    }
-
-    /*
-     * DASH
-     */
-
-    function inspectDASH(text) {
-        var result = {
-            audio_tracks: [],
-            video_tracks: [],
-            period_count: 0
-        };
-
-        if (!root.DOMParser) {
-            result.parser_available = false;
-            return result;
-        }
-
-        var doc;
-
-        try {
-            doc = new root.DOMParser().parseFromString(
-                text,
-                'application/xml'
-            );
-        } catch (e) {
-            result.error = 'Помилка XML parser';
-            return result;
-        }
-
-        if (
-            !doc ||
-            doc.getElementsByTagName('parsererror').length
-        ) {
-            result.error = 'Некоректний DASH XML';
-            return result;
-        }
-
-        function localName(node) {
-            return String(
-                node.localName ||
-                node.nodeName ||
-                ''
-            ).split(':').pop();
-        }
-
-        function children(node, name) {
-            var found = [];
-
-            for (var i = 0; i < node.childNodes.length; i++) {
-                var child = node.childNodes[i];
-
-                if (
-                    child.nodeType === 1 &&
-                    localName(child) === name
-                ) {
-                    found.push(child);
-                }
-            }
-
-            return found;
-        }
-
-        function firstChild(node, name) {
-            var list = children(node, name);
-            return list.length ? list[0] : null;
-        }
-
-        function attr(node, name) {
-            return node && node.getAttribute
-                ? node.getAttribute(name)
-                : null;
-        }
-
-        function labelText(node) {
-            if (!node) return null;
-
-            var value = node.textContent || '';
-
-            return value.trim() || null;
-        }
-
-        var periods = doc.getElementsByTagNameNS('*', 'Period');
-
-        result.period_count = periods.length;
-
-        for (var p = 0; p < periods.length; p++) {
-            var adaptations = children(periods[p], 'AdaptationSet');
-
-            for (var a = 0; a < adaptations.length; a++) {
-                var adaptation = adaptations[a];
-
-                var mime = attr(adaptation, 'mimeType') || '';
-                var contentType = attr(adaptation, 'contentType') || '';
-                var lang = attr(adaptation, 'lang') || null;
-                var adaptationCodecs = attr(adaptation, 'codecs') || null;
-
-                var labelNode = firstChild(adaptation, 'Label');
-                var label = labelText(labelNode);
-
-                var roleNode = firstChild(adaptation, 'Role');
-                var role = roleNode
-                    ? attr(roleNode, 'value')
-                    : null;
-
-                var channelNode = firstChild(
-                    adaptation,
-                    'AudioChannelConfiguration'
-                );
-
-                var channels = channelNode
-                    ? {
-                        scheme: attr(channelNode, 'schemeIdUri'),
-                        value: attr(channelNode, 'value')
-                    }
-                    : null;
-
-                var reps = children(adaptation, 'Representation');
-
-                var isAudio =
-                    contentType === 'audio' ||
-                    mime.indexOf('audio/') === 0;
-
-                var isVideo =
-                    contentType === 'video' ||
-                    mime.indexOf('video/') === 0;
-
-                if (!isAudio && !isVideo) {
-                    continue;
-                }
-
-                if (!reps.length) {
-                    reps = [adaptation];
-                }
-
-                reps.forEach(function (rep) {
-                    var repLabelNode = firstChild(rep, 'Label');
-
-                    var item = {
-                        id: attr(rep, 'id') || attr(adaptation, 'id'),
-                        language: attr(rep, 'lang') || lang,
-                        label: labelText(repLabelNode) || label,
-                        mime_type: attr(rep, 'mimeType') || mime || null,
-                        codecs: attr(rep, 'codecs') ||
-                            adaptationCodecs,
-                        bandwidth: Number(
-                            attr(rep, 'bandwidth') ||
-                            attr(adaptation, 'bandwidth') ||
-                            0
-                        ),
-                        role: role,
-                        channels: channels
-                    };
-
-                    if (isAudio) {
-                        result.audio_tracks.push(item);
-                    }
-
-                    if (isVideo) {
-                        item.width = Number(
-                            attr(rep, 'width') ||
-                            attr(adaptation, 'width') ||
-                            0
-                        );
-
-                        item.height = Number(
-                            attr(rep, 'height') ||
-                            attr(adaptation, 'height') ||
-                            0
-                        );
-
-                        result.video_tracks.push(item);
-                    }
-                });
-            }
-        }
-
-        return result;
-    }
-
-    function manifestMetadata(text, format) {
-        var variants = [];
-        var audioTracks = [];
-        var audioGroups = [];
-        var dash = null;
-        var hls = null;
-
-        function add(width, height, bitrate) {
-            var w = Number(width);
-            var h = Number(height);
-            var b = Number(bitrate);
-
-            if (
-                isFinite(w) &&
-                isFinite(h) &&
-                isFinite(b) &&
-                w > 0 &&
-                h > 0
-            ) {
-                variants.push({
-                    width: w,
-                    height: h,
-                    bitrate: b
-                });
-            }
-        }
-
-        if (format === 'hls') {
-            hls = inspectHLS(text);
-
-            variants = hls.variants.slice();
-
-            audioGroups = hls.audio_tracks.slice();
-
-            audioTracks = audioGroups.map(function (track) {
-                return {
-                    language: track.language,
-                    label: track.name,
-                    group_id: track.group_id,
-                    channels: track.channels,
-                    default: track.default,
-                    autoselect: track.autoselect
-                };
             });
-        } else {
-            dash = inspectDASH(text);
-
-            if (dash && Array.isArray(dash.video_tracks)) {
-                dash.video_tracks.forEach(function (track) {
-                    add(
-                        track.width,
-                        track.height,
-                        track.bandwidth
-                    );
-                });
-            }
-
-            audioTracks = dash && Array.isArray(dash.audio_tracks)
-                ? dash.audio_tracks
-                : [];
-        }
-
-        variants.sort(function (a, b) {
-            return b.width * b.height - a.width * a.height ||
-                b.bitrate - a.bitrate;
         });
-
-        return {
-            width: variants.length ? variants[0].width : 0,
-            height: variants.length ? variants[0].height : 0,
-            bitrate: variants.length ? variants[0].bitrate : 0,
-            variants: variants,
-            audio_tracks: audioTracks,
-            audio_groups: audioGroups,
-            dash: dash,
-            hls: hls
-        };
     }
 
-    function readManifest(s, entry, format) {
-        var candidates = mediaCandidates(
-            entry.streams[format],
-            entry.mirrors
-        );
-
-        function next(index) {
-            if (s.closed) {
-                return Promise.reject(new Error('Отменено'));
-            }
-
-            if (index >= candidates.length) {
-                return Promise.reject(
-                    new Error('Видеосервер недоступен')
-                );
-            }
-
-            return request(
-                s,
-                candidates[index],
-                false,
-                6000
-            ).then(function (text) {
-                var valid = format === 'hls'
-                    ? /^\s*#EXTM3U/.test(text)
-                    : /<MPD[\s>]/.test(text);
-
-                if (!valid) {
-                    throw new Error('Некорректный манифест');
-                }
-
-                var info = manifestMetadata(text, format);
-
-                if (s.log) {
-                    s.log.manifests.push({
-                        format: format,
-                        url: safeURL(candidates[index]),
-                        valid: true,
-                        resolution: {
-                            width: info.width,
-                            height: info.height,
-                            bitrate: info.bitrate
-                        },
-                        audio_tracks: info.audio_tracks,
-                        audio_groups: info.audio_groups,
-                        dash: info.dash,
-                        hls: info.hls,
-                        content_type: format === 'hls'
-                            ? 'HLS'
-                            : 'DASH'
-                    });
-
-                    lastDiagnostic = s.log;
-                }
-
-                return {
-                    url: candidates[index],
-                    text: text,
-                    info: info
-                };
-            }).catch(function (error) {
-                if (s.log) {
-                    s.log.manifests.push({
-                        format: format,
-                        url: safeURL(candidates[index]),
-                        valid: false,
-                        error: error.message
-                    });
-
-                    lastDiagnostic = s.log;
-                }
-
-                return next(index + 1);
-            });
-        }
-
-        return next(0);
-    }
-
-    function scoreFormat(format, info) {
-        var resolution = info
-            ? info.width * info.height
-            : 0;
-
-        return resolution * 100 +
-            (FORMAT_PRIORITY[format] || 0);
-    }
-
-    function selectStream(s, entry) {
-        var formats = Object.keys(entry.streams);
-
-        var tasks = formats.map(function (format) {
-            return readManifest(s, entry, format)
-                .then(function (manifest) {
+    function collectPlaylists(hosts, request, validate) {
+        return Promise.all(hosts.map(function (h) {
+            return Promise.resolve()
+                .then(function () {
+                    return request(h);
+                })
+                .then(function (data) {
                     return {
-                        format: format,
-                        url: manifest.url,
-                        info: manifest.info,
-                        score: scoreFormat(format, manifest.info)
+                        host: h,
+                        value: validate(data)
                     };
                 })
                 .catch(function () {
                     return null;
                 });
-        });
+        })).then(function (responses) {
+            responses = responses.filter(Boolean);
 
-        return Promise.all(tasks).then(function (results) {
-            if (s.closed) {
-                throw new Error('Запуск отменено');
+            if (!responses.length) {
+                throw new Error('Серверы Lift не ответили. Попробуйте позже.');
             }
 
-            results = results.filter(Boolean);
+            var merged = {};
+            var best = responses[0];
 
-            if (!results.length) {
-                throw new Error('Не удалось получить видеопоток');
+            function richer(a, b) {
+                var ar = [
+                    a.streams.hls ? 1 : 0,
+                    Object.keys(a.streams).length,
+                    a.tracks.length,
+                    a.subtitles.length
+                ];
+
+                var br = [
+                    b.streams.hls ? 1 : 0,
+                    Object.keys(b.streams).length,
+                    b.tracks.length,
+                    b.subtitles.length
+                ];
+
+                for (var i = 0; i < ar.length; i++) {
+                    if (ar[i] !== br[i]) return ar[i] > br[i];
+                }
+
+                return false;
             }
 
-            results.sort(function (a, b) {
-                return b.score - a.score;
+            responses.forEach(function (response) {
+                if (response.value.length > best.value.length) {
+                    best = response;
+                }
+
+                response.value.forEach(function (entry) {
+                    var key = entry.season == null
+                        ? 'movie'
+                        : entry.season + ':' + (entry.episode || entry.key);
+
+                    if (!merged[key] || richer(entry, merged[key])) {
+                        merged[key] = entry;
+                    }
+                });
             });
 
-            return results[0];
+            var result = Object.keys(merged).map(function (key) {
+                return merged[key];
+            });
+
+            result.sort(function (a, b) {
+                if (a.season !== b.season) {
+                    return Number(a.season) - Number(b.season);
+                }
+
+                var ae = Number(a.episode);
+                var be = Number(b.episode);
+
+                if (a.episode && b.episode && isFinite(ae) && isFinite(be) && ae !== be) {
+                    return ae - be;
+                }
+
+                return String(a.episode || '').localeCompare(String(b.episode || ''));
+            });
+
+            return {
+                host: best.host,
+                value: result
+            };
         });
     }
 
     /*
-     * v1.3.1: ВИПРАВЛЕНЕ РОЗПІЗНАВАННЯ ІНДЕКСІВ DASH.
-     *
-     * Приклади:
-     * ru0  -> 0
-     * ru9  -> 9
-     * r10  -> 10
-     * r20  -> 20
-     * r23  -> 23
-     *
-     * Representation id не використовується як індекс.
+     * Audio language recognition.
+     * Ukrainian subtitles are not treated as Ukrainian audio.
      */
+    var UA_WORDS = [
+        'ukrainian',
+        'ukrain',
+        'україн',
+        'украин',
+        'укр',
+        'ua dub',
+        'ua-dub',
+        'ua audio',
+        'ukr',
+        'ukr dub',
+        'ukr-dub',
+        'ukr audio',
+        'uk-UA',
+        'uk_UA'
+    ];
 
-    function sourceAudioIndex(track) {
-        if (!track) return -1;
+    var UA_STUDIOS = [
+        'так треба продакшн',
+        'так треба',
+        'treba production',
+        'postmodern',
+        'постмодерн',
+        'студія кінот',
+        'студия кинот',
+        'megogo',
+        'мегого',
+        'sweet.tv',
+        'sweet tv',
+        '1+1',
+        'плюсплюс',
+        'плюс плюс',
+        'ua team',
+        'uakino',
+        'kinoukr',
+        'hdrezka studio ua'
+    ];
 
-        var candidates = [
-            track.language,
-            track.label,
-            track.group_id,
-            track.name
-        ];
+    function isUkrainian(value) {
+        var s = String(value || '').toLowerCase();
 
-        for (var i = 0; i < candidates.length; i++) {
-            var value = String(candidates[i] || '').trim();
+        if (!s) return false;
 
-            var match = value.match(
-                /(?:rus|ukr|eng|ru|uk|en)[_-]?(\d+)/i
-            );
+        if (/(^|[^a-z])uk([^a-z]|$)/i.test(s)) return true;
+        if (/(^|[^a-z])ua([^a-z]|$)/i.test(s)) return true;
 
-            if (match) {
-                return Number(match[1]);
-            }
-
-            /*
-             * Спеціальний випадок Lift DASH:
-             * сервер обрізає ru10 до r10,
-             * ru20 до r20 тощо.
-             */
-            match = value.match(/^r[_-]?(\d+)$/i);
-
-            if (match) {
-                return Number(match[1]);
-            }
-        }
-
-        return -1;
+        return UA_WORDS.some(function (word) {
+            return s.indexOf(word.toLowerCase()) >= 0;
+        }) || UA_STUDIOS.some(function (word) {
+            return s.indexOf(word.toLowerCase()) >= 0;
+        });
     }
 
-    function channelDescription(track) {
-        var value = '';
+    function isDub(value) {
+        var s = String(value || '').toLowerCase();
 
-        if (track && track.channels) {
-            if (typeof track.channels === 'object') {
-                value = String(
-                    track.channels.value || ''
-                );
-            } else {
-                value = String(track.channels);
-            }
+        if (/дубляж|дубль|дубляжний|дубляжная|dubbing|dubbed|full dub|official dub/.test(s)) {
+            return 5;
         }
 
-        value = value.toLowerCase();
-
-        if (
-            /5\.1|6(?:\/|$)|6ch|6 channels|a00000/i.test(value)
-        ) {
-            return '5.1';
+        if (/багатоголос|многоголос|multi.?voice|multi.?dub|voice.?over|закадр/.test(s)) {
+            return 4;
         }
 
-        if (/7\.1|8(?:\/|$)|8ch/i.test(value)) {
-            return '7.1';
+        if (/одноголос|один голос|single.?voice/.test(s)) {
+            return 3;
         }
 
-        if (/2(?:\/|$)|2ch|stereo/i.test(value)) {
-            return 'Stereo';
-        }
-
-        return '';
+        return 1;
     }
 
-    function isCommentary(track) {
-        var value = [
-            track && track.label,
-            track && track.role,
-            track && track.language
-        ].join(' ').toLowerCase();
+    function audioScore(names) {
+        if (!Array.isArray(names) || !names.length) return 0;
 
-        return /commentary|comment|комментар|описание аудио|audio description/.test(
-            value
-        );
+        var best = 0;
+
+        names.forEach(function (name) {
+            if (isUkrainian(name)) {
+                best = Math.max(best, isDub(name));
+            }
+        });
+
+        return best;
     }
 
-    /*
-     * Допоміжна перевірка HLS:
-     * використовуємо HLS лише як позиційний резерв,
-     * якщо кількість доріжок DASH та HLS збігається.
-     */
-    function hlsFallbackIndex(stream, position, dashCount) {
-        if (!stream || !stream.info || !stream.info._hls_audio_tracks) {
-            return -1;
+    function audioDescription(entry) {
+        var names = entry.audioNames || [];
+
+        if (!names.length) return 'Аудіодоріжки не вказані';
+
+        var ua = names.filter(isUkrainian);
+
+        if (ua.length) {
+            return '🇺🇦 ' + ua.join(', ');
         }
 
-        var hlsTracks = stream.info._hls_audio_tracks;
-
-        if (
-            !Array.isArray(hlsTracks) ||
-            hlsTracks.length !== dashCount ||
-            position < 0 ||
-            position >= hlsTracks.length
-        ) {
-            return -1;
-        }
-
-        var hls = hlsTracks[position] || {};
-
-        var candidates = [
-            hls.language,
-            hls.label,
-            hls.group_id,
-            hls.name
-        ];
-
-        for (var i = 0; i < candidates.length; i++) {
-            var value = String(candidates[i] || '').trim();
-
-            var match = value.match(
-                /(?:rus|ukr|eng|ru|uk|en)[_-]?(\d+)/i
-            );
-
-            if (match) return Number(match[1]);
-        }
-
-        return -1;
+        return names.join(' / ');
     }
 
-    function buildAudioChoices(entry, stream) {
-        var manifestTracks = stream.info &&
-            Array.isArray(stream.info.audio_tracks)
-            ? stream.info.audio_tracks
-            : [];
+    function qualityRank(info) {
+        if (!info) return 0;
 
-        var choices = [];
-        var unmapped = [];
+        var h = Number(info.height || 0);
 
-        manifestTracks.forEach(function (manifestTrack, position) {
-            var liftIndex = sourceAudioIndex(manifestTrack);
-            var mappingMethod = 'language_suffix';
+        if (h >= 2100) return 6;
+        if (h >= 1400) return 5;
+        if (h >= 1000) return 4;
+        if (h >= 700) return 3;
+        if (h >= 450) return 2;
+        if (h > 0) return 1;
 
-            /*
-             * HLS fallback не застосовується автоматично,
-             * якщо DASH має власний валідний індекс.
-             */
-            if (liftIndex < 0) {
-                liftIndex = hlsFallbackIndex(
-                    stream,
-                    position,
-                    manifestTracks.length
-                );
+        return 0;
+    }
 
-                if (liftIndex >= 0) {
-                    mappingMethod = 'hls_position';
-                }
-            }
+    function qualityName(info) {
+        if (!info) return 'Якість не визначена';
 
-            if (liftIndex < 0) {
-                unmapped.push({
-                    audio_index: position,
-                    representation_id: manifestTrack.id || null,
-                    language: manifestTrack.language || null,
-                    label: manifestTrack.label || null,
-                    manifest_track: manifestTrack
-                });
+        var h = Number(info.height || 0);
 
-                return;
-            }
+        if (h >= 2100) return '4K';
+        if (h >= 1400) return '1440p';
+        if (h >= 1000) return '1080p';
+        if (h >= 700) return '720p';
+        if (h >= 450) return '480p';
 
-            var liftTrack = entry.tracks.filter(function (item) {
-                return item.id === liftIndex;
-            })[0];
+        return info.width + '×' + info.height;
+    }
 
-            if (!liftTrack) {
-                unmapped.push({
-                    audio_index: position,
-                    lift_index: liftIndex,
-                    reason: 'lift_track_hidden_or_missing',
-                    manifest_track: manifestTrack
-                });
+    function manifestMetadata(text, format) {
+        var variants = [];
 
-                return;
-            }
-
-            var channel = channelDescription(manifestTrack);
-
-            var title = liftTrack.name;
-
-            if (channel) {
-                title += ' · ' + channel;
-            }
+        function add(width, height, bandwidth) {
+            var w = Number(width);
+            var h = Number(height);
+            var b = Number(bandwidth || 1);
 
             if (
-                manifestTrack.label &&
-                String(manifestTrack.label).trim() &&
-                String(manifestTrack.label).toLowerCase() !==
-                    String(manifestTrack.language || '').toLowerCase()
+                isFinite(w) && isFinite(h) &&
+                w > 0 && h > 0 && b > 0
             ) {
-                title += ' (' + manifestTrack.label + ')';
+                variants.push({
+                    width: w,
+                    height: h,
+                    bitrate: b,
+                    videoOnly: format !== 'hls'
+                });
             }
+        }
 
-            choices.push({
-                title: title,
+        if (format === 'hls') {
+            if (!/^\s*#EXTM3U/.test(text)) return null;
 
-                subtitle: channel
-                    ? 'Доріжка ' + (position + 1) + ' · ' + channel
-                    : 'Доріжка ' + (position + 1),
+            String(text).split(/\r?\n/).forEach(function (line) {
+                if (line.indexOf('#EXT-X-STREAM-INF:') !== 0) return;
 
-                /*
-                 * Це позиція у списку аудіодоріжок маніфесту.
-                 * Не DASH Representation id.
-                 */
-                audio_index: position,
+                var attrs = {};
+                var m;
+                var re = /([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g;
 
-                lift_index: liftIndex,
-                audio_label: manifestTrack.label || '',
-                lift_name: liftTrack.name,
-                channels: channel,
-                mapping_method: mappingMethod,
-                manifest_track: manifestTrack,
-                commentary: isCommentary(manifestTrack)
+                while ((m = re.exec(line.slice(18))) !== null) {
+                    attrs[m[1]] = m[2] == null ? m[3] : m[2];
+                }
+
+                var size = /^(\d+)x(\d+)$/i.exec(attrs.RESOLUTION || '');
+
+                if (size) {
+                    add(size[1], size[2], attrs.BANDWIDTH);
+                }
             });
+        } else if (root.DOMParser) {
+            var doc = new root.DOMParser().parseFromString(text, 'application/xml');
+
+            if (doc.getElementsByTagName('parsererror').length) return null;
+
+            var reps = doc.getElementsByTagNameNS('*', 'Representation');
+
+            for (var i = 0; i < reps.length; i++) {
+                var rep = reps[i];
+                var adaptation = rep.parentNode;
+
+                var mime = rep.getAttribute('mimeType') ||
+                    adaptation.getAttribute('mimeType') || '';
+
+                var type = rep.getAttribute('contentType') ||
+                    adaptation.getAttribute('contentType') || '';
+
+                if (type !== 'video' && mime.indexOf('video/') !== 0) continue;
+
+                add(
+                    rep.getAttribute('width') || adaptation.getAttribute('width'),
+                    rep.getAttribute('height') || adaptation.getAttribute('height'),
+                    rep.getAttribute('bandwidth')
+                );
+            }
+        }
+
+        variants.sort(function (a, b) {
+            return b.width * b.height - a.width * a.height ||
+                b.bitrate - a.bitrate;
         });
 
-        /*
-         * Порядок у меню — audio.order Lift.
-         * audio_index при цьому залишається незмінним.
-         */
-        choices.sort(function (a, b) {
-            var left = entry.tracks.filter(function (item) {
-                return item.id === a.lift_index;
-            })[0];
-
-            var right = entry.tracks.filter(function (item) {
-                return item.id === b.lift_index;
-            })[0];
-
-            return (left ? left.order : 999) -
-                (right ? right.order : 999) ||
-                a.audio_index - b.audio_index;
-        });
-
-        return {
-            choices: choices,
-            unmapped: unmapped,
-            manifest_count: manifestTracks.length
-        };
+        return variants[0] || null;
     }
 
     /*
-     * Формування payload.
+     * Inspect manifest audio metadata.
+     * The function identifies language information but does not invent
+     * a physical audio index when the manifest does not provide one.
      */
+    function inspectAudioManifest(text, format) {
+        var result = [];
 
-    function buildPayload(entry, format, movie, stream, selectedAudio) {
-        var title = entry.title;
+        if (format === 'hls') {
+            String(text || '').split(/\r?\n/).forEach(function (line) {
+                if (line.indexOf('#EXT-X-MEDIA:') !== 0) return;
+
+                var attrs = {};
+                var m;
+                var re = /([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g;
+
+                while ((m = re.exec(line)) !== null) {
+                    attrs[m[1]] = m[2] == null ? m[3] : m[2];
+                }
+
+                if (String(attrs.TYPE || '').toUpperCase() !== 'AUDIO') return;
+
+                result.push({
+                    name: String(attrs.NAME || attrs.LANGUAGE || 'Audio'),
+                    language: String(attrs.LANGUAGE || ''),
+                    group: String(attrs['GROUP-ID'] || ''),
+                    default: String(attrs.DEFAULT || '').toUpperCase() === 'YES',
+                    ukrainian: isUkrainian(
+                        String(attrs.LANGUAGE || '') + ' ' + String(attrs.NAME || '')
+                    )
+                });
+            });
+        } else if (root.DOMParser) {
+            var doc = new root.DOMParser().parseFromString(text, 'application/xml');
+
+            if (doc.getElementsByTagName('parsererror').length) return result;
+
+            var sets = doc.getElementsByTagNameNS('*', 'AdaptationSet');
+
+            for (var i = 0; i < sets.length; i++) {
+                var set = sets[i];
+                var mime = set.getAttribute('mimeType') || '';
+                var type = set.getAttribute('contentType') || '';
+                var lang = set.getAttribute('lang') || '';
+                var label = '';
+
+                var labels = set.getElementsByTagNameNS('*', 'Label');
+
+                if (labels.length) {
+                    label = labels[0].textContent || '';
+                }
+
+                if (type !== 'audio' && mime.indexOf('audio/') !== 0) continue;
+
+                result.push({
+                    name: label || lang || 'Audio',
+                    language: lang,
+                    group: '',
+                    default: false,
+                    ukrainian: isUkrainian(lang + ' ' + label)
+                });
+            }
+        }
+
+        return result;
+    }
+
+    function metadataLabel(info) {
+        if (!info) return '';
+
+        var bitrate = info.bitrate >= 10000
+            ? (info.bitrate / 1000000).toFixed(2).replace('.', ',') + ' Мбит/с'
+            : Math.round(info.bitrate / 1000) + ' кбит/с';
+
+        return 'до ' + info.width + '×' + info.height +
+            ' · ' + (info.videoOnly ? 'видео ' : '') +
+            'до ' + bitrate;
+    }
+
+    var core = {
+        manifestMetadata: manifestMetadata,
+        metadataLabel: metadataLabel,
+        collectPlaylists: collectPlaylists,
+        matchMovie: matchMovie,
+        domains: domains,
+        entries: entries,
+        searchItems: searchItems,
+        firstValid: firstValid,
+        escape: escape,
+        mediaCandidates: mediaCandidates,
+        isUkrainian: isUkrainian,
+        audioScore: audioScore,
+        inspectAudioManifest: inspectAudioManifest,
+        qualityRank: qualityRank
+    };
+
+    if (typeof module === 'object' && module.exports && !root.document) {
+        module.exports = core;
+        return;
+    }
+
+    if (!root.document || root.lampa_lift_plugin) return;
+
+    root.lampa_lift_plugin = true;
+
+    var L;
+    var discoveryCache;
+    var preferred = '';
+    var installed = false;
+
+    function getSettings() {
+        var saved = L.Storage.get(SETTINGS_KEY, {});
+        var result = {};
+
+        Object.keys(DEFAULT_SETTINGS).forEach(function (key) {
+            result[key] = saved && saved[key] !== undefined
+                ? saved[key]
+                : DEFAULT_SETTINGS[key];
+        });
+
+        return result;
+    }
+
+    function saveSettings(settings) {
+        L.Storage.set(SETTINGS_KEY, settings);
+    }
+
+    function getChoices() {
+        var data = L.Storage.get(CHOICES_KEY, {});
+
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            data = {};
+        }
+
+        return data;
+    }
+
+    function session() {
+        var s = {
+            closed: false,
+            pending: []
+        };
+
+        s.abort = function () {
+            s.closed = true;
+
+            s.pending.slice().forEach(function (xhr) {
+                if (xhr && typeof xhr.abort === 'function') xhr.abort();
+            });
+
+            s.pending = [];
+        };
+
+        return s;
+    }
+
+    function request(s, url, json, timeout) {
+        return new Promise(function (resolve, reject) {
+            if (s.closed) return reject(new Error('cancelled'));
+
+            var xhr = new XMLHttpRequest();
+
+            s.pending.push(xhr);
+
+            function finish(error, value) {
+                var i = s.pending.indexOf(xhr);
+
+                if (i >= 0) s.pending.splice(i, 1);
+
+                if (error) reject(error);
+                else resolve(value);
+            }
+
+            xhr.open('GET', url, true);
+            xhr.timeout = timeout || 10000;
+
+            xhr.onload = function () {
+                if (s.closed) return finish(new Error('cancelled'));
+
+                if (xhr.status < 200 || xhr.status >= 300) {
+                    return finish(new Error('HTTP ' + xhr.status));
+                }
+
+                try {
+                    finish(null, json ? JSON.parse(xhr.responseText) : xhr.responseText);
+                } catch (_) {
+                    finish(new Error('Некорректный ответ Lift'));
+                }
+            };
+
+            xhr.onerror = xhr.ontimeout = xhr.onabort = function () {
+                finish(new Error('Сеть недоступна'));
+            };
+
+            xhr.send();
+        });
+    }
+
+    function discover(s) {
+        if (!discoveryCache) {
+            var saved = L.Storage.get(DOMAINS_KEY, {});
+
+            if (
+                saved &&
+                Date.now() - saved.time < 86400000 &&
+                Array.isArray(saved.hosts)
+            ) {
+                discoveryCache = saved;
+            }
+        }
+
+        if (discoveryCache && Date.now() - discoveryCache.time < 86400000) {
+            return Promise.resolve(domains(discoveryCache.hosts.join('\n')));
+        }
+
+        return request(s, DISCOVERY, false, 4000)
+            .then(function (text) {
+                var found = domains(text);
+
+                if (!found.length) throw new Error('empty discovery');
+
+                discoveryCache = {
+                    time: Date.now(),
+                    hosts: found
+                };
+
+                L.Storage.set(DOMAINS_KEY, discoveryCache);
+
+                return found;
+            })
+            .catch(function () {
+                return [];
+            });
+    }
+
+    function api(s, path, validate, collect) {
+        return discover(s).then(function (found) {
+            if (s.closed) throw new Error('cancelled');
+
+            var hosts = unique(
+                (preferred ? [preferred] : [])
+                    .concat(found, domains(FALLBACK))
+            );
+
+            var group = session();
+
+            var abortGroup = {
+                abort: group.abort
+            };
+
+            s.pending.push(abortGroup);
+
+            function cleanup() {
+                group.abort();
+
+                var i = s.pending.indexOf(abortGroup);
+
+                if (i >= 0) s.pending.splice(i, 1);
+            }
+
+            var strategy = collect ? collectPlaylists : firstValid;
+
+            return strategy(
+                hosts,
+                function (h) {
+                    return request(
+                        group,
+                        h + path,
+                        true,
+                        collect ? 6000 : 10000
+                    );
+                },
+                validate
+            ).then(function (result) {
+                cleanup();
+
+                if (s.closed) throw new Error('cancelled');
+
+                preferred = result.host;
+
+                return result.value;
+            }, function (e) {
+                cleanup();
+                throw e;
+            });
+        });
+    }
+
+    function readManifest(s, entry, format, timeout) {
+        var candidates = mediaCandidates(
+            entry.streams[format],
+            entry.mirrors
+        );
+
+        function next(i) {
+            if (s.closed) {
+                return Promise.reject(new Error('cancelled'));
+            }
+
+            if (i >= candidates.length) {
+                return Promise.reject(new Error('Видеосерверы Lift недоступны'));
+            }
+
+            return request(s, candidates[i], false, timeout || 6000)
+                .then(function (text) {
+                    if (
+                        format === 'hls'
+                            ? !/^\s*#EXTM3U/.test(text)
+                            : !/<MPD[\s>]/.test(text)
+                    ) {
+                        throw new Error('invalid manifest');
+                    }
+
+                    return {
+                        url: candidates[i],
+                        text: text
+                    };
+                })
+                .catch(function () {
+                    return next(i + 1);
+                });
+        }
+
+        return next(0);
+    }
+
+    function probe(s, entry, format) {
+        return readManifest(s, entry, format).then(function (result) {
+            return result.url;
+        });
+    }
+
+    function payload(entry, format, movie, url) {
+        var title = entry.season == null
+            ? entry.title
+            : entry.title + ' / S' + entry.season + ' E' + entry.label;
 
         var hash = L.Utils.hash([
             'lift',
             movie.source || 'tmdb',
-            movie.id || entry.key
+            movie.original_name || movie.name ? 'tv' : 'movie',
+            movie.id || entry.key,
+            entry.season,
+            entry.episode
         ].join(':'));
 
-        var tracks = entry.tracks.map(function (track) {
-            return {
-                language: escape(track.name)
-            };
-        });
-
-        var payload = {
-            url: stream.url,
+        return {
+            url: url || entry.streams[format],
             title: escape(title),
             card: movie,
-
-            season: null,
-            episode: null,
-
-            timeline: L.Timeline.view(hash),
-
+            season: entry.season,
+            episode: entry.episode,
+            timeline: L.Timeline.view(
+                hash,
+                L.Timeline.link
+                    ? L.Timeline.link(movie, entry.season, entry.episode)
+                    : undefined
+            ),
             subtitles: entry.subtitles.map(function (sub) {
                 return {
                     url: sub.url,
                     label: escape(sub.label)
                 };
             }),
-
             translate: {
-                tracks: tracks
-            },
-
-            lift: {
-                version: VERSION,
-                format: format,
-
-                audio_names: entry.tracks.map(function (track) {
-                    return track.name;
-                }),
-
-                audio_indexes: entry.tracks.map(function (track) {
-                    return track.id;
-                }),
-
-                audio_order: entry.audio_source.order,
-                audio_visible: entry.audio_source.visible,
-
-                hidden_audio_tracks: entry.hidden_tracks.map(function (track) {
+                tracks: entry.tracks.map(function (track) {
                     return {
-                        id: track.id,
-                        name: track.name,
-                        visible: track.visible,
-                        service: track.service
-                    };
-                }),
-
-                resolution: stream.info
-                    ? {
-                        width: stream.info.width,
-                        height: stream.info.height,
-                        bitrate: stream.info.bitrate
-                    }
-                    : null,
-
-                manifest_audio_tracks: stream.info
-                    ? stream.info.audio_tracks
-                    : [],
-
-                selected_audio: selectedAudio
-                    ? {
-                        audio_index: selectedAudio.audio_index,
-                        lift_index: selectedAudio.lift_index,
-                        lift_name: selectedAudio.lift_name,
-                        manifest_label: selectedAudio.audio_label,
-                        channels: selectedAudio.channels,
-                        mapping_method: selectedAudio.mapping_method
-                    }
-                    : null
-            }
-        };
-
-        if (selectedAudio) {
-            payload.audio_index = selectedAudio.audio_index;
-
-            /*
-             * Не передаємо Lift studio name як audio_label:
-             * це не обов'язково реальний label маніфесту.
-             */
-            if (
-                selectedAudio.audio_label &&
-                selectedAudio.audio_label === selectedAudio.lift_name
-            ) {
-                payload.audio_label = selectedAudio.audio_label;
-            }
-
-            payload.lift.audio_index = selectedAudio.audio_index;
-            payload.lift.audio_label = selectedAudio.lift_name;
-        }
-
-        return payload;
-    }
-
-    function recordSelectedEntry(s, entry) {
-        if (!s.log) return;
-
-        s.log.selected_entry = {
-            key: entry.key,
-            title: entry.title,
-            season: entry.season,
-            episode: entry.episode,
-
-            tracks: entry.tracks.map(function (track) {
-                return {
-                    id: track.id,
-                    order: track.order,
-                    name: track.name
-                };
-            }),
-
-            hidden_tracks: entry.hidden_tracks.map(function (track) {
-                return {
-                    id: track.id,
-                    name: track.name,
-                    visible: track.visible,
-                    service: track.service
-                };
-            }),
-
-            audio_source: {
-                names: entry.audio_source.names,
-                order: entry.audio_source.order,
-                visible: entry.audio_source.visible
-            },
-
-            streams: {
-                hls: safeURL(entry.streams.hls),
-                dash_vp9: safeURL(entry.streams.dash_vp9),
-                dash_av1: safeURL(entry.streams.dash_av1)
-            }
-        };
-
-        lastDiagnostic = s.log;
-    }
-
-    function recordPayload(s, payload, stream) {
-        if (!s.log) return;
-
-        s.log.selected_stream = {
-            format: stream.format,
-            url: safeURL(stream.url),
-            resolution: stream.info
-                ? {
-                    width: stream.info.width,
-                    height: stream.info.height,
-                    bitrate: stream.info.bitrate
-                }
-                : null,
-
-            manifest_audio_tracks: stream.info
-                ? stream.info.audio_tracks
-                : []
-        };
-
-        s.log.player_payload = {
-            url: safeURL(payload.url),
-            title: payload.title,
-
-            audio_index: payload.audio_index == null
-                ? null
-                : payload.audio_index,
-
-            audio_label: payload.audio_label || null,
-
-            translate: {
-                tracks: payload.translate &&
-                    payload.translate.tracks
-                    ? payload.translate.tracks
-                    : []
-            },
-
-            lift: payload.lift || null,
-
-            subtitles: (payload.subtitles || []).map(function (sub) {
-                return {
-                    label: sub.label,
-                    url: safeURL(sub.url)
-                };
-            })
-        };
-
-        lastDiagnostic = s.log;
-    }
-
-    function notify(message) {
-        if (L && L.Noty) {
-            L.Noty.show(escape(message));
-        }
-    }
-
-    function cleanup(s) {
-        var index = activeSessions.indexOf(s);
-
-        if (index >= 0) {
-            activeSessions.splice(index, 1);
-        }
-
-        s.abort();
-    }
-
-    function cancelAll() {
-        activeSessions.slice().forEach(cleanup);
-    }
-
-    function copyText(text) {
-        if (
-            root.navigator &&
-            root.navigator.clipboard &&
-            root.navigator.clipboard.writeText
-        ) {
-            return root.navigator.clipboard.writeText(text);
-        }
-
-        return new Promise(function (resolve, reject) {
-            try {
-                var textarea = root.document.createElement('textarea');
-
-                textarea.value = text;
-                textarea.setAttribute('readonly', '');
-                textarea.style.position = 'fixed';
-                textarea.style.left = '-9999px';
-                textarea.style.top = '0';
-
-                root.document.body.appendChild(textarea);
-                textarea.select();
-                textarea.setSelectionRange(0, textarea.value.length);
-
-                var success = root.document.execCommand('copy');
-
-                root.document.body.removeChild(textarea);
-
-                if (success) resolve();
-                else reject(new Error('Не удалось скопировать лог'));
-            } catch (e) {
-                reject(e);
-            }
-        });
-    }
-
-    function copyDiagnostic() {
-        if (!lastDiagnostic) {
-            notify('Сначала запусти Lift, чтобы создать лог');
-            return;
-        }
-
-        var log = JSON.parse(JSON.stringify(lastDiagnostic));
-
-        log.copied_at = new Date().toISOString();
-
-        var text;
-
-        try {
-            text = JSON.stringify(log, null, 2);
-        } catch (e) {
-            notify('Ошибка формирования диагностики');
-            return;
-        }
-
-        copyText(text)
-            .then(function () {
-                notify('Лог Lift скопирован');
-            })
-            .catch(function () {
-                notify('Не удалось скопировать. Попробуй ещё раз');
-            });
-    }
-
-    /*
-     * Меню вибору озвучення.
-     */
-
-    function openAudioMenu(s, entry, stream, movie, button) {
-        if (s.closed) return;
-
-        var mapped = buildAudioChoices(entry, stream);
-        var choices = mapped.choices;
-
-        if (s.log) {
-            s.log.audio_menu = {
-                format: stream.format,
-                manifest_audio_count: mapped.manifest_count,
-                mapped_count: choices.length,
-                unmapped: mapped.unmapped,
-
-                choices: choices.map(function (item) {
-                    return {
-                        title: item.title,
-                        audio_index: item.audio_index,
-                        lift_index: item.lift_index,
-                        lift_name: item.lift_name,
-                        manifest_label: item.audio_label,
-                        channels: item.channels,
-                        mapping_method: item.mapping_method
+                        name: escape(track.name)
                     };
                 })
-            };
-
-            lastDiagnostic = s.log;
-        }
-
-        function start(selectedAudio) {
-            if (s.closed) return;
-
-            if (L.Select && L.Select.close) {
-                try {
-                    L.Select.close();
-                } catch (e) {}
             }
-
-            var payload = buildPayload(
-                entry,
-                stream.format,
-                movie,
-                stream,
-                selectedAudio
-            );
-
-            if (s.log) {
-                s.log.selected_audio = selectedAudio
-                    ? {
-                        title: selectedAudio.title,
-                        audio_index: selectedAudio.audio_index,
-                        lift_index: selectedAudio.lift_index,
-                        lift_name: selectedAudio.lift_name,
-                        manifest_label: selectedAudio.audio_label,
-                        channels: selectedAudio.channels,
-                        mapping_method: selectedAudio.mapping_method
-                    }
-                    : {
-                        automatic: true
-                    };
-            }
-
-            recordPayload(s, payload, stream);
-
-            cleanup(s);
-
-            if (button) {
-                button.removeClass('disabled');
-                button.find('span').text('Дивитися');
-            }
-
-            lastDiagnostic = s.log;
-
-            if (movie.id && L.Favorite) {
-                L.Favorite.add('history', movie, 100);
-            }
-
-            L.Player.play(payload);
-        }
-
-        if (!L.Select || !L.Select.show) {
-            diagnosticError(
-                s,
-                'audio_menu',
-                new Error('Lampa.Select недоступен')
-            );
-
-            notify('Меню озвучення недоступне. Запускаю автоматичний вибір');
-            start(null);
-            return;
-        }
-
-        var items = [];
-
-        if (choices.length) {
-            choices.forEach(function (choice) {
-                items.push({
-                    title: choice.title,
-                    subtitle: choice.subtitle,
-                    liftAudio: choice
-                });
-            });
-        } else {
-            items.push({
-                title: 'Автоматично — вибір плеєра',
-                subtitle: 'Не вдалося точно зіставити доріжки',
-                liftAudio: null
-            });
-
-            entry.tracks.forEach(function (track) {
-                items.push({
-                    title: track.name,
-                    subtitle: 'Назва Lift є, але індекс у потоці не визначено',
-                    disabled: true
-                });
-            });
-        }
-
-        items.push({
-            title: 'Автоматично — вибір плеєра',
-            subtitle: 'Не передавати конкретну аудіодоріжку',
-            liftAudio: null
-        });
-
-        L.Select.show({
-            title: 'Вибір озвучення',
-
-            items: items,
-
-            onSelect: function (item) {
-                if (s.closed) return;
-
-                start(item && item.liftAudio
-                    ? item.liftAudio
-                    : null
-                );
-            },
-
-            onBack: function () {
-                if (s.closed) return;
-
-                cleanup(s);
-
-                if (button) {
-                    button.removeClass('disabled');
-                    button.find('span').text('Дивитися');
-                }
-
-                if (L.Controller && L.Controller.toggle) {
-                    L.Controller.toggle('content');
-                }
-            }
-        });
+        };
     }
 
-    /*
-     * Основний запуск.
-     */
+    var formatLabels = {
+        hls: 'HLS',
+        dash_vp9: 'DASH / VP9',
+        dash_av1: 'DASH / AV1'
+    };
 
-    function play(movie, button) {
+    var formatOrder = [
+        'dash_vp9',
+        'hls',
+        'dash_av1'
+    ];
+
+    function formatScore(format) {
+        var settings = getSettings();
+
+        if (settings.preferredFormat !== 'auto') {
+            return format === settings.preferredFormat ? 100 : 0;
+        }
+
+        if (format === 'dash_vp9') return 30;
+        if (format === 'hls') return 20;
+        if (format === 'dash_av1') return 10;
+
+        return 0;
+    }
+
+    function compareCandidate(a, b, settings) {
+        if (settings.ukrainianFirst && a.ua !== b.ua) {
+            return b.ua - a.ua;
+        }
+
+        if (a.dub !== b.dub) {
+            return b.dub - a.dub;
+        }
+
+        if (settings.rememberQuality && a.savedQuality !== b.savedQuality) {
+            return b.savedQuality - a.savedQuality;
+        }
+
+        if (a.quality !== b.quality) {
+            return b.quality - a.quality;
+        }
+
+        if (a.formatScore !== b.formatScore) {
+            return b.formatScore - a.formatScore;
+        }
+
+        return b.bitrate - a.bitrate;
+    }
+
+    function Component(object) {
+        var self = this;
+        var movie = object.movie;
+
+        var explorer = new L.Explorer(object);
+        var scroll = new L.Scroll({
+            mask: true,
+            over: true
+        });
+
+        var filter = new L.Filter(object);
+
+        var all = [];
+        var matches = [];
+        var rows = [];
+        var last;
+        var job;
+        var timer;
+        var busy = false;
+        var stopped = false;
+        var destroyed = false;
+        var reload = false;
+
+        var query = object.search;
+        var selectedId;
+        var manualSearch = false;
+
+        var infoSession;
+        var infoCache = {};
+        var autoCandidate = null;
+        var autoChecked = false;
+
+        var cardKey = [
+            movie.source || 'tmdb',
+            movie.original_name || movie.name ? 'tv' : 'movie',
+            movie.id || query
+        ].join(':');
+
+        var choices = getChoices();
+        var saved = choices[cardKey] || {};
+
+        var settings = getSettings();
+
+        var season = saved.season;
+        var format = saved.format || 'hls';
+        var lastKey = saved.last;
+
+        if (/^\d+$/.test(String(saved.id))) {
+            selectedId = saved.id;
+        }
+
+        function current() {
+            return !destroyed &&
+                !stopped &&
+                L.Activity.active().activity === self.activity;
+        }
+
+        function live(s) {
+            return current() && job === s && !s.closed;
+        }
+
+        function save() {
+            choices[cardKey] = {
+                id: selectedId,
+                season: season,
+                format: format,
+                last: lastKey,
+                audio: saved.audio || '',
+                quality: saved.quality || 0
+            };
+
+            var keys = Object.keys(choices);
+
+            while (keys.length > 200) {
+                delete choices[keys.shift()];
+            }
+
+            L.Storage.set(CHOICES_KEY, choices);
+        }
+
+        function begin() {
+            if (job) job.abort();
+
+            job = session();
+            busy = true;
+
+            self.activity.loader(true);
+
+            return job;
+        }
+
+        function finish() {
+            busy = false;
+            self.activity.loader(false);
+        }
+
+        function clear() {
+            if (infoSession) infoSession.abort();
+
+            scroll.clear();
+            rows = [];
+            last = null;
+        }
+
+        function row(title, detail, action, key) {
+            var node = root.$(
+                '<div class="online selector">' +
+                    '<div class="online__body">' +
+                        '<div class="online__title"></div>' +
+                        '<div class="online__quality"></div>' +
+                    '</div>' +
+                '</div>'
+            );
+
+            node.find('.online__title').text(title);
+            node.find('.online__quality').text(detail || '');
+
+            if (key != null) {
+                node.attr('data-lift-entry', key);
+            }
+
+            node.on('hover:enter', action);
+
+            node.on('hover:focus', function () {
+                last = node[0];
+
+                if (key != null) {
+                    lastKey = key;
+                    save();
+                }
+
+                scroll.update(node, true);
+            });
+
+            scroll.append(node);
+            rows.push(node);
+
+            if (key != null && String(key) === String(lastKey)) {
+                last = node[0];
+            }
+
+            return node;
+        }
+
+        function message(text, retry) {
+            clear();
+
+            row(
+                text,
+                'Нажмите, чтобы повторить поиск',
+                retry || self.search
+            );
+
+            self.activate();
+        }
+
+        function error(s, err, retry) {
+            if (!live(s)) return;
+
+            finish();
+
+            message(
+                err.message || 'Не удалось загрузить Lift',
+                retry
+            );
+        }
+
+        function updateFilters() {
+            var seasons = unique(all.map(function (e) {
+                return e.season;
+            }));
+
+            if (seasons.indexOf(season) < 0) {
+                season = seasons[0];
+            }
+
+            var available = unique([].concat.apply(
+                [],
+                all.filter(function (e) {
+                    return e.season === season;
+                }).map(function (e) {
+                    return Object.keys(e.streams);
+                })
+            ));
+
+            if (available.indexOf(format) < 0) {
+                format = available.indexOf('hls') >= 0
+                    ? 'hls'
+                    : available[0];
+            }
+
+            filter.set('sort', available.map(function (f) {
+                return {
+                    title: formatLabels[f],
+                    format: f,
+                    selected: f === format
+                };
+            }));
+
+            filter.chosen(
+                'sort',
+                format ? [formatLabels[format]] : []
+            );
+
+            filter.set(
+                'filter',
+                seasons.length && seasons[0] != null
+                    ? seasons.map(function (n) {
+                        return {
+                            title: 'Сезон ' + n,
+                            stype: 'season',
+                            season: n,
+                            selected: n === season
+                        };
+                    })
+                    : []
+            );
+
+            filter.chosen(
+                'filter',
+                season == null ? [] : ['Сезон ' + season]
+            );
+        }
+
+        function drawEntries() {
+            clear();
+            updateFilters();
+
+            var s = infoSession = session();
+            var tasks = [];
+            var renderingFormat = format;
+            var running = 0;
+
+            function valid() {
+                return !s.closed &&
+                    infoSession === s &&
+                    current();
+            }
+
+            all.filter(function (e) {
+                return e.season === season && e.streams[format];
+            }).forEach(function (entry) {
+                var play = payload(entry, format, movie);
+
+                var details = [
+                    Number(play.timeline.percent) >= 90 ? 'Просмотрено' : '',
+                    entry.season == null ? '' : entry.title,
+                    formatLabels[format]
+                ];
+
+                var voices = audioDescription(entry);
+
+                function detail(info) {
+                    return details.concat([
+                        metadataLabel(info),
+                        voices
+                    ]).filter(Boolean).join(' · ');
+                }
+
+                var key = renderingFormat + ':' + entry.streams[renderingFormat];
+
+                var cached = Object.prototype.hasOwnProperty.call(
+                    infoCache,
+                    key
+                );
+
+                var node = row(
+                    entry.season == null
+                        ? entry.title
+                        : 'Серия ' + entry.label,
+                    detail(cached ? infoCache[key] : null),
+                    function () {
+                        self.play(entry);
+                    },
+                    entry.key || entry.season + ':' + entry.episode
+                );
+
+                if (L.Timeline.render) {
+                    node.append(L.Timeline.render(play.timeline));
+                }
+
+                if (!cached) {
+                    tasks.push(function () {
+                        return readManifest(
+                            s,
+                            entry,
+                            renderingFormat,
+                            4000
+                        ).then(function (manifest) {
+                            if (!valid()) return;
+
+                            var info = manifestMetadata(
+                                manifest.text,
+                                renderingFormat
+                            );
+
+                            infoCache[key] = info;
+
+                            node.find('.online__quality').text(
+                                detail(info)
+                            );
+                        }).catch(function () {
+                            // Metadata is optional.
+                        });
+                    });
+                }
+            });
+
+            function pump() {
+                if (!valid()) return;
+
+                while (running < 2 && tasks.length) {
+                    running++;
+
+                    tasks.shift()().then(function () {
+                        running--;
+                        pump();
+                    });
+                }
+            }
+
+            save();
+            self.activate();
+            pump();
+        }
+
+        function drawMatches() {
+            clear();
+
+            filter.set('sort', []);
+            filter.set('filter', []);
+
+            matches.forEach(function (item) {
+                row(
+                    item.name,
+                    [
+                        item.year,
+                        item.origin_name,
+                        item.quality
+                    ].filter(Boolean).join(' · '),
+                    function () {
+                        selectedId = item.id;
+                        lastKey = null;
+                        save();
+                        self.load();
+                    }
+                ).attr('data-lift-result', item.id);
+            });
+
+            self.activate();
+        }
+
+        function scanCandidates(s) {
+            var list = [];
+
+            all.filter(function (entry) {
+                return entry.season === season;
+            }).forEach(function (entry) {
+                Object.keys(entry.streams).forEach(function (f) {
+                    list.push({
+                        entry: entry,
+                        format: f
+                    });
+                });
+            });
+
+            var results = [];
+            var index = 0;
+            var running = 0;
+
+            return new Promise(function (resolve) {
+                function finishScan() {
+                    if (running || index < list.length) return;
+
+                    results.sort(function (a, b) {
+                        return compareCandidate(a, b, settings);
+                    });
+
+                    resolve(results);
+                }
+
+                function next() {
+                    if (s.closed) {
+                        return finishScan();
+                    }
+
+                    while (running < 3 && index < list.length) {
+                        (function (item) {
+                            index++;
+                            running++;
+
+                            readManifest(
+                                s,
+                                item.entry,
+                                item.format,
+                                4000
+                            ).then(function (manifest) {
+                                var info = manifestMetadata(
+                                    manifest.text,
+                                    item.format
+                                );
+
+                                var manifestAudio = inspectAudioManifest(
+                                    manifest.text,
+                                    item.format
+                                );
+
+                                var apiNames = item.entry.audioNames || [];
+
+                                var apiUA = isUkrainian(apiNames.join(' '));
+                                var manifestUA = manifestAudio.some(function (a) {
+                                    return a.ukrainian;
+                                });
+
+                                var ua = Math.max(
+                                    apiUA ? 1 : 0,
+                                    manifestUA ? 1 : 0
+                                );
+
+                                var dub = audioScore(apiNames);
+
+                                var quality = qualityRank(info);
+
+                                results.push({
+                                    entry: item.entry,
+                                    format: item.format,
+                                    url: manifest.url,
+                                    info: info,
+                                    audio: manifestAudio,
+                                    ua: ua,
+                                    dub: dub,
+                                    quality: quality,
+                                    bitrate: info ? info.bitrate : 0,
+                                    formatScore: formatScore(item.format),
+                                    savedQuality:
+                                        saved.quality &&
+                                        saved.quality === quality ? 1 : 0
+                                });
+                            }).catch(function () {
+                                // Skip unavailable manifest.
+                            }).then(function () {
+                                running--;
+                                next();
+                                finishScan();
+                            });
+                        })(list[index]);
+                    }
+
+                    finishScan();
+                }
+
+                next();
+            });
+        }
+
+        function showManualOptions() {
+            clear();
+
+            filter.set('sort', []);
+            filter.set('filter', []);
+
+            row(
+                '← Назад до списку',
+                'Повернутися до доступних варіантів',
+                drawEntries
+            );
+
+            all.filter(function (entry) {
+                return entry.season === season;
+            }).forEach(function (entry) {
+                Object.keys(entry.streams).forEach(function (f) {
+                    var title = entry.season == null
+                        ? entry.title
+                        : 'Серія ' + entry.label;
+
+                    var detail = [
+                        formatLabels[f],
+                        audioDescription(entry),
+                        entry.subtitles.length
+                            ? 'Субтитри: ' + entry.subtitles.length
+                            : ''
+                    ].filter(Boolean).join(' · ');
+
+                    row(
+                        title,
+                        detail,
+                        function () {
+                            format = f;
+                            saved.audio = '';
+                            save();
+                            self.play(entry);
+                        }
+                    );
+                });
+            });
+
+            self.activate();
+        }
+
+        this.search = function (value) {
+            if (typeof value === 'string' && value.trim()) {
+                query = value.trim();
+                manualSearch = true;
+            }
+
+            all = [];
+            selectedId = null;
+            lastKey = null;
+
+            save();
+
+            clear();
+
+            filter.set('sort', []);
+            filter.set('filter', []);
+
+            var s = begin();
+
+            function find(title) {
+                return api(
+                    s,
+                    '/search?q=' + encodeURIComponent(title),
+                    searchItems
+                );
+            }
+
+            find(query).then(function (items) {
+                if (!live(s)) return [];
+
+                var original = movie.original_title || movie.original_name;
+
+                if (
+                    manualSearch ||
+                    matchMovie(items, movie) ||
+                    !original ||
+                    normalizeTitle(original) === normalizeTitle(query)
+                ) {
+                    return items;
+                }
+
+                return find(original).then(function (extra) {
+                    var ids = {};
+
+                    return items.concat(extra).filter(function (item) {
+                        if (ids[item.id]) return false;
+
+                        ids[item.id] = true;
+                        return true;
+                    });
+                }).catch(function () {
+                    return items;
+                });
+            }).then(function (items) {
+                if (!live(s)) return;
+
+                finish();
+
+                matches = items;
+
+                var exact = manualSearch
+                    ? null
+                    : matchMovie(items, movie);
+
+                if (exact) {
+                    selectedId = exact.id;
+                    save();
+                    self.load();
+                } else if (!items.length) {
+                    message('В Lift ничего не найдено');
+                } else {
+                    drawMatches();
+                }
+            }).catch(function (err) {
+                error(s, err);
+            });
+        };
+
+        this.load = function () {
+            clear();
+
+            var s = begin();
+
+            api(
+                s,
+                '/playlist?id=' + encodeURIComponent(selectedId),
+                entries,
+                true
+            ).then(function (items) {
+                if (!live(s)) return;
+
+                finish();
+
+                all = items;
+
+                var seasons = unique(all.map(function (e) {
+                    return e.season;
+                }));
+
+                if (seasons.indexOf(season) < 0) {
+                    season = seasons[0];
+                }
+
+                if (settings.autoplay && !autoChecked) {
+                    autoChecked = true;
+
+                    self.activity.loader(true);
+
+                    scanCandidates(s).then(function (candidates) {
+                        if (!live(s)) return;
+
+                        self.activity.loader(false);
+
+                        if (candidates.length) {
+                            autoCandidate = candidates[0];
+
+                            format = autoCandidate.format;
+
+                            saved.quality = autoCandidate.quality;
+                            saved.audio = autoCandidate.ua ? 'uk' : '';
+
+                            save();
+
+                            self.play(
+                                autoCandidate.entry,
+                                autoCandidate
+                            );
+                        } else {
+                            drawEntries();
+                        }
+                    }).catch(function () {
+                        if (live(s)) {
+                            self.activity.loader(false);
+                            drawEntries();
+                        }
+                    });
+                } else {
+                    drawEntries();
+                }
+            }).catch(function (err) {
+                error(s, err, self.load);
+            });
+        };
+
+        this.play = function (entry, candidate) {
+            if (busy || !current()) return;
+
+            if (infoSession) infoSession.abort();
+
+            lastKey = entry.key || entry.season + ':' + entry.episode;
+
+            save();
+
+            var s = begin();
+            var chosenFormat = candidate
+                ? candidate.format
+                : format;
+
+            var urlPromise = candidate
+                ? Promise.resolve(candidate.url)
+                : probe(s, entry, chosenFormat);
+
+            urlPromise.then(function (url) {
+                if (!live(s)) return;
+
+                finish();
+
+                var first = payload(
+                    entry,
+                    chosenFormat,
+                    movie,
+                    url
+                );
+
+                var list = all.filter(function (e) {
+                    return e.season === entry.season &&
+                        e.streams[chosenFormat];
+                }).map(function (e) {
+                    return payload(
+                        e,
+                        chosenFormat,
+                        movie,
+                        e === entry ? url : undefined
+                    );
+                });
+
+                if (movie.id) {
+                    L.Favorite.add('history', movie, 100);
+                }
+
+                if (list.length > 1) {
+                    first.playlist = list;
+                }
+
+                L.Player.play(first);
+                L.Player.playlist(list);
+            }).catch(function (err) {
+                if (!live(s)) return;
+
+                finish();
+
+                L.Noty.show(escape(err.message));
+
+                drawEntries();
+            });
+        };
+
+        this.create = function () {
+            scroll.body().addClass('torrent-list');
+
+            explorer.appendHead(filter.render());
+            explorer.appendFiles(scroll.render());
+
+            scroll.minus(
+                explorer.render().find('.explorer__files-head')
+            );
+
+            filter.render().find('.filter--sort span').text('Формат');
+            filter.render().find('.filter--filter span').text('Сезон');
+
+            filter.render()
+                .find('.filter--filter')
+                .off('hover:enter')
+                .on('hover:enter', function () {
+                    filter.show('Сезон', 'filter');
+                });
+
+            filter.render()
+                .find('.filter--search span')
+                .text('Пошук Lift');
+
+            filter.onSearch = self.search;
+
+            filter.onBack = function () {
+                self.start();
+            };
+
+            filter.onSelect = function (type, a) {
+                if (job) job.abort();
+
+                finish();
+
+                if (type === 'sort') {
+                    format = a.format;
+                } else if (a.stype === 'season') {
+                    season = a.season;
+                    lastKey = null;
+                }
+
+                drawEntries();
+
+                clearTimeout(timer);
+
+                timer = setTimeout(function () {
+                    if (current()) {
+                        L.Select.hide();
+                        self.start();
+                    }
+                }, 0);
+            };
+
+            if (selectedId) {
+                self.load();
+            } else {
+                self.search();
+            }
+
+            return self.render();
+        };
+
+        this.activate = function () {
+            if (!current()) return;
+
+            L.Controller.add('content', {
+                toggle: function () {
+                    L.Controller.collectionSet(explorer.render());
+
+                    L.Controller.collectionFocus(
+                        last || (rows[0] && rows[0][0]) || false,
+                        explorer.render()
+                    );
+                },
+
+                up: function () {
+                    if (root.Navigator.canmove('up')) {
+                        root.Navigator.move('up');
+                    } else {
+                        L.Controller.toggle('head');
+                    }
+                },
+
+                down: function () {
+                    root.Navigator.move('down');
+                },
+
+                left: function () {
+                    if (root.Navigator.canmove('left')) {
+                        root.Navigator.move('left');
+                    } else {
+                        L.Controller.toggle('menu');
+                    }
+                },
+
+                right: function () {
+                    root.Navigator.move('right');
+                },
+
+                back: self.back
+            });
+
+            L.Controller.toggle('content');
+        };
+
+        this.start = function () {
+            if (destroyed) return;
+
+            stopped = false;
+
+            if (reload) {
+                reload = false;
+
+                if (selectedId) self.load();
+                else self.search();
+            } else if (all.length && !busy) {
+                drawEntries();
+            } else {
+                self.activate();
+            }
+        };
+
+        this.render = function () {
+            return explorer.render();
+        };
+
+        this.back = function () {
+            self.stop();
+            L.Activity.backward();
+        };
+
+        this.pause = function () {
+            self.stop();
+        };
+
+        this.stop = function () {
+            stopped = true;
+            reload = reload || busy;
+            busy = false;
+
+            clearTimeout(timer);
+
+            if (job) job.abort();
+            if (infoSession) infoSession.abort();
+        };
+
+        this.destroy = function () {
+            self.stop();
+
+            destroyed = true;
+
+            filter.destroy();
+            scroll.destroy();
+            explorer.destroy();
+        };
+    }
+
+    function open(movie) {
         var title = String(
             movie.title ||
             movie.name ||
@@ -1974,220 +1863,28 @@
         ).trim();
 
         if (!title) {
-            notify('У фильма отсутствует название');
+            L.Noty.show('У карточки нет названия');
             return;
         }
 
-        if (!L || !L.Player) {
-            notify('Плеер Lampa недоступен');
-            return;
-        }
-
-        cancelAll();
-
-        var s = session();
-
-        s.log = createDiagnostic(movie);
-        lastDiagnostic = s.log;
-
-        activeSessions.push(s);
-
-        if (button) {
-            button.addClass('disabled');
-            button.find('span').text('Загрузка...');
-        }
-
-        function restoreButton() {
-            if (!button) return;
-
-            button.removeClass('disabled');
-            button.find('span').text('Дивитися');
-        }
-
-        function fail(error) {
-            diagnosticError(s, 'playback', error);
-
-            lastDiagnostic = s.log;
-
-            cleanup(s);
-            restoreButton();
-
-            notify(
-                error && error.message
-                    ? error.message
-                    : 'Не удалось запустить Lift'
-            );
-        }
-
-        function search(query) {
-            return api(
-                s,
-                '/search?q=' + encodeURIComponent(query),
-                searchItems
-            );
-        }
-
-        search(title)
-            .then(function (items) {
-                if (s.closed) return null;
-
-                var exact = matchMovie(items, movie);
-
-                if (exact) {
-                    s.log.matched_item = {
-                        id: exact.id,
-                        name: exact.name,
-                        origin_name: exact.origin_name || null,
-                        year: exact.year,
-                        type: exact.type
-                    };
-
-                    lastDiagnostic = s.log;
-                    return exact;
-                }
-
-                var original = movie.original_title ||
-                    movie.original_name;
-
-                if (
-                    original &&
-                    normalizeTitle(original) !== normalizeTitle(title)
-                ) {
-                    return search(original).then(function (extra) {
-                        if (s.closed) return null;
-
-                        var matched = matchMovie(extra, movie);
-
-                        if (matched) {
-                            s.log.matched_item = {
-                                id: matched.id,
-                                name: matched.name,
-                                origin_name: matched.origin_name || null,
-                                year: matched.year,
-                                type: matched.type
-                            };
-
-                            lastDiagnostic = s.log;
-                        }
-
-                        return matched;
-                    });
-                }
-
-                return null;
-            })
-            .then(function (matched) {
-                if (s.closed) return;
-
-                if (!matched) {
-                    throw new Error(
-                        'Фильм не найден в Lift или найдено несколько совпадений'
-                    );
-                }
-
-                return api(
-                    s,
-                    '/playlist?id=' + encodeURIComponent(matched.id),
-                    entries
-                );
-            })
-            .then(function (list) {
-                if (s.closed || !list) return;
-
-                var entry = list.filter(function (item) {
-                    return item.season == null;
-                })[0];
-
-                if (!entry) {
-                    throw new Error(
-                        'В плейлисте Lift нет полнометражного видео'
-                    );
-                }
-
-                recordSelectedEntry(s, entry);
-
-                return selectStream(s, entry).then(function (stream) {
-                    if (s.closed) return;
-
-                    /*
-                     * Спочатку обираємо якість,
-                     * потім показуємо меню аудіодоріжок.
-                     */
-                    openAudioMenu(
-                        s,
-                        entry,
-                        stream,
-                        movie,
-                        button
-                    );
-                });
-            })
-            .catch(function (error) {
-                if (!s.closed) fail(error);
-            });
-    }
-
-    function createButton(movie) {
-        var button = root.$(
-            '<div class="full-start__button selector ' +
-            buttonClass + '">' +
-                '<svg viewBox="0 0 24 24" fill="none" ' +
-                'aria-hidden="true">' +
-                    '<rect x="2" y="4" width="20" height="16" ' +
-                    'rx="3" stroke="currentColor" stroke-width="1.8"/>' +
-                    '<path d="M10 8.5L16 12L10 15.5V8.5Z" ' +
-                    'fill="currentColor"/>' +
-                '</svg>' +
-                '<span>Дивитися</span>' +
-            '</div>'
-        );
-
-        button.on('hover:enter', function () {
-            if (button.hasClass('disabled')) return;
-
-            play(movie, button);
+        L.Activity.push({
+            url: '',
+            title: 'Lift AutoPlay',
+            component: 'lift',
+            movie: movie,
+            search: title,
+            search_one: title,
+            search_two: movie.original_title || movie.original_name || '',
+            page: 1
         });
-
-        button.on('click', function () {
-            if (button.hasClass('disabled')) return;
-
-            play(movie, button);
-        });
-
-        return button;
-    }
-
-    function createDiagnosticButton() {
-        var button = root.$(
-            '<div class="full-start__button selector ' +
-            logButtonClass + '">' +
-                '<svg viewBox="0 0 24 24" fill="none" ' +
-                'aria-hidden="true">' +
-                    '<rect x="5" y="3" width="14" height="18" ' +
-                    'rx="2" stroke="currentColor" stroke-width="1.8"/>' +
-                    '<path d="M8 8H16M8 12H16M8 16H13" ' +
-                    'stroke="currentColor" stroke-width="1.8" ' +
-                    'stroke-linecap="round"/>' +
-                '</svg>' +
-                '<span>Скопіювати лог Lift</span>' +
-            '</div>'
-        );
-
-        button.on('hover:enter', function () {
-            copyDiagnostic();
-        });
-
-        button.on('click', function () {
-            copyDiagnostic();
-        });
-
-        return button;
     }
 
     function install() {
         if (installed) return;
 
         installed = true;
+
+        L.Component.add('lift', Component);
 
         L.Listener.follow('full', function (event) {
             if (
@@ -2200,70 +1897,43 @@
 
             var render = event.object.activity.render();
 
-            if (
-                render.find('.' + buttonClass).length ||
-                render.find('.' + logButtonClass).length
-            ) {
-                return;
-            }
+            if (render.find('.view--lift').length) return;
 
-            var button = createButton(event.data.movie);
-            var diagnosticButton = createDiagnosticButton();
+            var button = root.$(
+                '<div class="full-start__button selector view--lift">' +
+                    '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+                        '<rect x="2" y="4" width="20" height="16" rx="3" ' +
+                            'stroke="currentColor" stroke-width="1.8"/>' +
+                        '<path d="M10 8.5L16 12L10 15.5V8.5Z" ' +
+                            'fill="currentColor"/>' +
+                    '</svg>' +
+                    '<span>Lift AutoPlay</span>' +
+                '</div>'
+            );
 
-            var sources = render.find(
-                '.buttons--container'
-            ).first();
+            button.on('hover:enter', function () {
+                open(event.data.movie);
+            });
+
+            var sources = render.find('.buttons--container').first();
 
             if (sources.length) {
                 sources.append(button);
-                sources.append(diagnosticButton);
             } else {
-                var torrent = render.find('.view--torrent').first();
-
-                if (torrent.length) {
-                    torrent.after(button);
-                    button.after(diagnosticButton);
-                } else {
-                    var container = render.find(
-                        '.full-start__buttons'
-                    );
-
-                    container.append(button);
-                    container.append(diagnosticButton);
-                }
+                render.find('.view--torrent').first().after(button);
             }
         });
 
-        L.Listener.follow('activity', function (event) {
-            if (event.type === 'destroy') {
-                cancelAll();
-            }
-        });
-
-        root.LampaLiftAutoPlay = {
+        root.LampaLift = {
             version: VERSION,
-
-            play: play,
-
-            cancel: cancelAll,
-
-            copyLog: copyDiagnostic,
-
-            getLog: function () {
-                return lastDiagnostic
-                    ? JSON.parse(JSON.stringify(lastDiagnostic))
-                    : null;
-            },
-
-            status: function () {
-                return {
-                    version: VERSION,
-                    active: activeSessions.length > 0,
-                    preferred_server: preferred
-                };
-            }
+            open: open,
+            core: core,
+            settings: getSettings,
+            saveSettings: saveSettings
         };
     }
+
+    var tries = 0;
 
     function boot() {
         L = root.Lampa;
@@ -2272,7 +1942,7 @@
             if (++tries < 300) {
                 setTimeout(boot, 100);
             } else {
-                root.lampa_lift_autoplay_ready = false;
+                root.lampa_lift_plugin = false;
             }
 
             return;
@@ -2281,11 +1951,8 @@
         if (root.appready) {
             install();
         } else {
-            L.Listener.follow('app', function (event) {
-                if (
-                    event.type === 'ready' ||
-                    event.type === 'start'
-                ) {
+            L.Listener.follow('app', function (e) {
+                if (e.type === 'ready' || e.type === 'start') {
                     install();
                 }
             });
@@ -2294,4 +1961,4 @@
 
     boot();
 
-})(typeof window !== 'undefined' ? window : globalThis);
+}(typeof window !== 'undefined' ? window : globalThis));
