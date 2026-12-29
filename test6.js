@@ -1,12 +1,16 @@
 
 /*
- * Lift Premium v0.4.0
- * Premium Dark / Gold interface + Cinematic Loader
+ * Lift v0.4.0
+ * Dark / Gold interface + Cinematic Loader
  *
- * Based on Lift Premium v0.3.1
+ * Based on Lift Premium v0.4.0
  *
- * v0.4.0:
- * - Safe playlist cache (10 minutes)
+ * Branding:
+ * - Removed PREMIUM branding
+ * - LIFT is the only visible brand name
+ *
+ * Features:
+ * - Playlist cache (10 minutes)
  * - Automatic format selection: AV1 -> VP9 -> HLS
  * - Manual format selection remains available
  * - Codec detection from HLS / DASH manifests
@@ -461,7 +465,6 @@
 
     /*
      * Manifest inspection.
-     *
      * Metadata is informational only. It never blocks playback.
      */
 
@@ -1075,7 +1078,7 @@
 
     function diagnosticReport() {
         return [
-            'LIFT PREMIUM DIAGNOSTICS',
+            'LIFT DIAGNOSTICS',
             'Version: ' + VERSION,
             'Date: ' + new Date().toISOString(),
             '',
@@ -1758,7 +1761,7 @@
                             '</div>' +
                         '</div>' +
                         '<div class="lift-loader__brand">LIFT</div>' +
-                        '<div class="lift-loader__subtitle">PREMIUM STREAMING</div>' +
+                        '<div class="lift-loader__subtitle">VIDEO STREAMING</div>' +
                         '<div class="lift-loader__separator"></div>' +
                         '<div class="lift-loader__status">Завантаження</div>' +
                         '<div class="lift-loader__description">Будь ласка, зачекайте</div>' +
@@ -1960,7 +1963,7 @@
 
         L.Activity.push({
             url: '',
-            title: 'Lift Premium',
+            title: 'Lift',
             component: 'lift',
             movie: movie,
             search: title,
