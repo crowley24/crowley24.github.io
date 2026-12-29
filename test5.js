@@ -1,9 +1,17 @@
-
 /*
- * Lift AutoPlay v1.2.0
+ * Lift AutoPlay v1.3.0
  * Automatic playback from Lift in Lampa
  *
- * Features:
+ * New in v1.3.0:
+ * - Audio dubbing selection menu before playback
+ * - DASH/HLS audio track mapping to Lift studio names
+ * - Separate stereo / 5.1 options when available
+ * - Just+ Player audio_index support
+ * - audio_label only when it matches the actual manifest label
+ * - Best available video quality is selected before dubbing menu
+ * - Automatic playback option when track mapping is unavailable
+ *
+ * Preserved:
  * - Automatic movie search
  * - Exact title/year matching
  * - Automatic playlist retrieval
@@ -16,8 +24,6 @@
  * - audio.visible support
  * - Hidden/service track filtering
  * - Lampa translate.tracks language mapping
- * - External player support through Lampa.Player
- * - Just+ Player / VIY compatibility attempt
  * - Server discovery and fallback mirrors
  * - Preferred server cache
  * - Playback error handling
@@ -30,7 +36,7 @@
 (function (root) {
     'use strict';
 
-    var VERSION = '1.2.0';
+    var VERSION = '1.3.0';
 
     if (root.lampa_lift_autoplay_ready) return;
     root.lampa_lift_autoplay_ready = true;
@@ -185,6 +191,8 @@
             selected_entry: null,
             manifests: [],
             selected_stream: null,
+            audio_menu: null,
+            selected_audio: null,
             player_payload: null,
             errors: []
         };
@@ -621,13 +629,6 @@
 
     /*
      * Обробка аудіодоріжок Lift.
-     *
-     * audio.names  - початкові назви.
-     * audio.order  - порядок індексів.
-     * audio.visible - видимість відповідних індексів.
-     *
-     * Індекси доріжок зберігаються, щоб діагностика
-     * дозволяла зіставити назву Lift з метаданими маніфесту.
      */
 
     function processAudio(audio) {
@@ -662,7 +663,6 @@
                 }
             });
 
-            // Якщо order неповний, додаємо відсутні індекси.
             for (var i = 0; i < names.length; i++) {
                 if (indexes.indexOf(i) < 0) {
                     indexes.push(i);
@@ -713,7 +713,7 @@
 
     function entries(data) {
         if (!data || typeof data !== 'object') {
-            throw new Error('Некоректний плейлист Lift');
+            throw new Error('Некорректный плейлист Lift');
         }
 
         var result = [];
@@ -799,7 +799,7 @@
     }
 
     /*
-     * Розбір атрибутів HLS.
+     * HLS.
      */
 
     function parseHLSAttributes(line) {
@@ -885,15 +885,7 @@
     }
 
     /*
-     * Розбір аудіо та відео DASH.
-     *
-     * Читаємо:
-     * - AdaptationSet mimeType/contentType
-     * - Representation id/codecs/bandwidth
-     * - lang
-     * - Label
-     * - Role
-     * - AudioChannelConfiguration
+     * DASH.
      */
 
     function inspectDASH(text) {
@@ -1180,7 +1172,7 @@
                     : /<MPD[\s>]/.test(text);
 
                 if (!valid) {
-                    throw new Error('Некоректний маніфест');
+                    throw new Error('Некорректный манифест');
                 }
 
                 var info = manifestMetadata(text, format);
@@ -1266,7 +1258,7 @@
             results = results.filter(Boolean);
 
             if (!results.length) {
-                throw new Error('Не вдалося отримати відеопотік');
+                throw new Error('Не удалось получить видеопоток');
             }
 
             results.sort(function (a, b) {
@@ -1278,17 +1270,192 @@
     }
 
     /*
-     * Формування payload.
+     * Сопоставление ID аудиодорожки в манифесте
+     * с исходным индексом audio.names из Lift.
      *
-     * Важливо: language використовується як назва доріжки
-     * в багатьох Lampa-плагінах.
+     * Примеры:
+     * rus0      -> Lift audio.names[0]
+     * ukr5      -> Lift audio.names[5]
+     * eng6      -> Lift audio.names[6]
+     * rus0_51   -> Lift audio.names[0], 5.1
      *
-     * Це не гарантує примусового перейменування доріжок
-     * у зовнішніх плеєрах: вони можуть читати назви
-     * безпосередньо з MPD або HLS.
+     * audio_index для внешнего плеера — позиция дорожки
+     * в списке аудиодорожек манифеста, а не цифра
+     * в идентификаторе rus0 / ukr5.
      */
 
-    function buildPayload(entry, format, movie, stream) {
+    function sourceAudioIndex(track) {
+        if (!track) return -1;
+
+        var candidates = [
+            track.id,
+            track.language,
+            track.label,
+            track.group_id,
+            track.name
+        ];
+
+        for (var i = 0; i < candidates.length; i++) {
+            var value = String(candidates[i] || '');
+
+            var match = value.match(
+                /(?:rus|ukr|eng|ru|uk|en)[_-]?(\d+)/i
+            );
+
+            if (match) {
+                return Number(match[1]);
+            }
+        }
+
+        return -1;
+    }
+
+    function channelDescription(track) {
+        var value = '';
+
+        if (track && track.channels) {
+            if (typeof track.channels === 'object') {
+                value = String(
+                    track.channels.value || ''
+                );
+            } else {
+                value = String(track.channels);
+            }
+        }
+
+        value = value.toLowerCase();
+
+        if (
+            /5\.1|6(?:\/|$)|6ch|6 channels|a00000/i.test(value)
+        ) {
+            return '5.1';
+        }
+
+        if (/7\.1|8(?:\/|$)|8ch/i.test(value)) {
+            return '7.1';
+        }
+
+        if (/2(?:\/|$)|2ch|stereo/i.test(value)) {
+            return 'Stereo';
+        }
+
+        return '';
+    }
+
+    function isCommentary(track) {
+        var value = [
+            track && track.label,
+            track && track.role,
+            track && track.language
+        ].join(' ').toLowerCase();
+
+        return /commentary|comment|комментар|описание аудио|audio description/.test(
+            value
+        );
+    }
+
+    function buildAudioChoices(entry, stream) {
+        var manifestTracks = stream.info &&
+            Array.isArray(stream.info.audio_tracks)
+            ? stream.info.audio_tracks
+            : [];
+
+        var choices = [];
+        var unmapped = [];
+
+        manifestTracks.forEach(function (manifestTrack, position) {
+            var liftIndex = sourceAudioIndex(manifestTrack);
+
+            if (liftIndex < 0) {
+                unmapped.push({
+                    audio_index: position,
+                    manifest_track: manifestTrack
+                });
+
+                return;
+            }
+
+            var liftTrack = entry.tracks.filter(function (item) {
+                return item.id === liftIndex;
+            })[0];
+
+            if (!liftTrack) {
+                unmapped.push({
+                    audio_index: position,
+                    lift_index: liftIndex,
+                    manifest_track: manifestTrack
+                });
+
+                return;
+            }
+
+            var channel = channelDescription(manifestTrack);
+
+            var title = liftTrack.name;
+
+            if (channel) {
+                title += ' · ' + channel;
+            }
+
+            if (
+                manifestTrack.label &&
+                String(manifestTrack.label).trim() &&
+                String(manifestTrack.label).toLowerCase() !==
+                    String(manifestTrack.language || '').toLowerCase()
+            ) {
+                title += ' (' + manifestTrack.label + ')';
+            }
+
+            choices.push({
+                title: title,
+                subtitle: channel
+                    ? 'Доріжка ' + (position + 1) + ' · ' + channel
+                    : 'Доріжка ' + (position + 1),
+
+                audio_index: position,
+                lift_index: liftIndex,
+                audio_label: manifestTrack.label || '',
+                lift_name: liftTrack.name,
+                channels: channel,
+                manifest_track: manifestTrack,
+                commentary: isCommentary(manifestTrack)
+            });
+        });
+
+        if (safelySortAudioChoices) {
+            choices.sort(function (a, b) {
+                var left = entry.tracks.filter(function (item) {
+                    return item.id === a.lift_index;
+                })[0];
+
+                var right = entry.tracks.filter(function (item) {
+                    return item.id === b.lift_index;
+                })[0];
+
+                return (left ? left.order : 999) -
+                    (right ? right.order : 999) ||
+                    a.audio_index - b.audio_index;
+            });
+        }
+
+        return {
+            choices: choices,
+            unmapped: unmapped,
+            manifest_count: manifestTracks.length
+        };
+    }
+
+    /*
+     * Прапорець винесений окремо, щоб не змінювати
+     * порядок індексів аудіодоріжок у самому маніфесті.
+     */
+    var safelySortAudioChoices = false;
+
+    /*
+     * Формування payload.
+     */
+
+    function buildPayload(entry, format, movie, stream, selectedAudio) {
         var title = entry.title;
 
         var hash = L.Utils.hash([
@@ -1358,9 +1525,45 @@
 
                 manifest_audio_tracks: stream.info
                     ? stream.info.audio_tracks
-                    : []
+                    : [],
+
+                selected_audio: selectedAudio
+                    ? {
+                        audio_index: selectedAudio.audio_index,
+                        lift_index: selectedAudio.lift_index,
+                        lift_name: selectedAudio.lift_name,
+                        manifest_label: selectedAudio.audio_label,
+                        channels: selectedAudio.channels
+                    }
+                    : null
             }
         };
+
+        /*
+         * Just+ Player:
+         * Lampa 1.13.3+ передає audio_index у playlist API.
+         *
+         * audio_label не передаємо, якщо в маніфесті
+         * немає такої самої назви. Інакше Just+ може
+         * відхилити audio_index через невідповідність label.
+         *
+         * Для інших зовнішніх плеєрів ці поля залишаються
+         * best-effort сумісністю.
+         */
+
+        if (selectedAudio) {
+            payload.audio_index = selectedAudio.audio_index;
+
+            if (
+                selectedAudio.audio_label &&
+                selectedAudio.audio_label === selectedAudio.lift_name
+            ) {
+                payload.audio_label = selectedAudio.audio_label;
+            }
+
+            payload.lift.audio_index = selectedAudio.audio_index;
+            payload.lift.audio_label = selectedAudio.lift_name;
+        }
 
         return payload;
     }
@@ -1430,6 +1633,12 @@
             url: safeURL(payload.url),
             title: payload.title,
 
+            audio_index: payload.audio_index == null
+                ? null
+                : payload.audio_index,
+
+            audio_label: payload.audio_label || null,
+
             translate: {
                 tracks: payload.translate &&
                     payload.translate.tracks
@@ -1498,7 +1707,7 @@
                 root.document.body.removeChild(textarea);
 
                 if (success) resolve();
-                else reject(new Error('Не вдалося скопіювати лог'));
+                else reject(new Error('Не удалось скопировать лог'));
             } catch (e) {
                 reject(e);
             }
@@ -1507,7 +1716,7 @@
 
     function copyDiagnostic() {
         if (!lastDiagnostic) {
-            notify('Спочатку запусти Lift, щоб створити лог');
+            notify('Сначала запусти Lift, чтобы создать лог');
             return;
         }
 
@@ -1520,18 +1729,187 @@
         try {
             text = JSON.stringify(log, null, 2);
         } catch (e) {
-            notify('Помилка формування діагностики');
+            notify('Ошибка формирования диагностики');
             return;
         }
 
         copyText(text)
             .then(function () {
-                notify('Лог Lift скопійовано');
+                notify('Лог Lift скопирован');
             })
             .catch(function () {
-                notify('Не вдалося скопіювати. Спробуй ще раз');
+                notify('Не удалось скопировать. Попробуй ещё раз');
             });
     }
+
+    /*
+     * Меню вибору озвучення.
+     */
+
+    function openAudioMenu(s, entry, stream, movie, button) {
+        if (s.closed) return;
+
+        var mapped = buildAudioChoices(entry, stream);
+        var choices = mapped.choices;
+
+        if (s.log) {
+            s.log.audio_menu = {
+                format: stream.format,
+                manifest_audio_count: mapped.manifest_count,
+                mapped_count: choices.length,
+                unmapped: mapped.unmapped,
+                choices: choices.map(function (item) {
+                    return {
+                        title: item.title,
+                        audio_index: item.audio_index,
+                        lift_index: item.lift_index,
+                        lift_name: item.lift_name,
+                        manifest_label: item.audio_label,
+                        channels: item.channels
+                    };
+                })
+            };
+
+            lastDiagnostic = s.log;
+        }
+
+        function start(selectedAudio) {
+            if (s.closed) return;
+
+            if (L.Select && L.Select.close) {
+                try {
+                    L.Select.close();
+                } catch (e) {}
+            }
+
+            var payload = buildPayload(
+                entry,
+                stream.format,
+                movie,
+                stream,
+                selectedAudio
+            );
+
+            if (s.log) {
+                s.log.selected_audio = selectedAudio
+                    ? {
+                        title: selectedAudio.title,
+                        audio_index: selectedAudio.audio_index,
+                        lift_index: selectedAudio.lift_index,
+                        lift_name: selectedAudio.lift_name,
+                        manifest_label: selectedAudio.audio_label,
+                        channels: selectedAudio.channels
+                    }
+                    : {
+                        automatic: true
+                    };
+            }
+
+            recordPayload(s, payload, stream);
+
+            cleanup(s);
+
+            if (button) {
+                button.removeClass('disabled');
+                button.find('span').text('Дивитися');
+            }
+
+            lastDiagnostic = s.log;
+
+            if (movie.id && L.Favorite) {
+                L.Favorite.add('history', movie, 100);
+            }
+
+            L.Player.play(payload);
+        }
+
+        if (!L.Select || !L.Select.show) {
+            diagnosticError(
+                s,
+                'audio_menu',
+                new Error('Lampa.Select недоступен')
+            );
+
+            /*
+             * Резервний варіант для старих збірок Lampa:
+             * запускаємо автоматичний вибір плеєра.
+             */
+            notify('Меню озвучення недоступне. Запускаю автоматичний вибір');
+            start(null);
+            return;
+        }
+
+        var items = [];
+
+        if (choices.length) {
+            choices.forEach(function (choice) {
+                items.push({
+                    title: choice.title,
+                    subtitle: choice.subtitle,
+                    liftAudio: choice
+                });
+            });
+        } else {
+            /*
+             * Не підставляємо індекс із audio.names навмання:
+             * він не обов'язково відповідає позиції доріжки
+             * в реальному медіапотоці.
+             */
+            items.push({
+                title: 'Автоматично — вибір плеєра',
+                subtitle: 'Не вдалося точно зіставити доріжки',
+                liftAudio: null
+            });
+
+            entry.tracks.forEach(function (track) {
+                items.push({
+                    title: track.name,
+                    subtitle: 'Назва Lift є, але індекс у потоці не визначено',
+                    disabled: true
+                });
+            });
+        }
+
+        items.push({
+            title: 'Автоматично — вибір плеєра',
+            subtitle: 'Не передавати конкретну аудіодоріжку',
+            liftAudio: null
+        });
+
+        L.Select.show({
+            title: 'Вибір озвучення',
+
+            items: items,
+
+            onSelect: function (item) {
+                if (s.closed) return;
+
+                start(item && item.liftAudio
+                    ? item.liftAudio
+                    : null
+                );
+            },
+
+            onBack: function () {
+                if (s.closed) return;
+
+                cleanup(s);
+
+                if (button) {
+                    button.removeClass('disabled');
+                    button.find('span').text('Дивитися');
+                }
+
+                if (L.Controller && L.Controller.toggle) {
+                    L.Controller.toggle('content');
+                }
+            }
+        });
+    }
+
+    /*
+     * Основний запуск.
+     */
 
     function play(movie, button) {
         var title = String(
@@ -1543,12 +1921,12 @@
         ).trim();
 
         if (!title) {
-            notify('У фільму відсутня назва');
+            notify('У фильма отсутствует название');
             return;
         }
 
         if (!L || !L.Player) {
-            notify('Плеєр Lampa недоступний');
+            notify('Плеер Lampa недоступен');
             return;
         }
 
@@ -1563,7 +1941,7 @@
 
         if (button) {
             button.addClass('disabled');
-            button.find('span').text('Завантаження...');
+            button.find('span').text('Загрузка...');
         }
 
         function restoreButton() {
@@ -1584,7 +1962,7 @@
             notify(
                 error && error.message
                     ? error.message
-                    : 'Не вдалося запустити Lift'
+                    : 'Не удалось запустить Lift'
             );
         }
 
@@ -1650,7 +2028,7 @@
 
                 if (!matched) {
                     throw new Error(
-                        'Фільм не знайдено в Lift або знайдено кілька збігів'
+                        'Фильм не найден в Lift или найдено несколько совпадений'
                     );
                 }
 
@@ -1669,7 +2047,7 @@
 
                 if (!entry) {
                     throw new Error(
-                        'У плейлисті Lift немає повнометражного відео'
+                        'В плейлисте Lift нет полнометражного видео'
                     );
                 }
 
@@ -1678,25 +2056,19 @@
                 return selectStream(s, entry).then(function (stream) {
                     if (s.closed) return;
 
-                    var payload = buildPayload(
+                    /*
+                     * Важливо:
+                     * спочатку обираємо найкращу якість,
+                     * потім показуємо список доріжок саме
+                     * для цього маніфесту.
+                     */
+                    openAudioMenu(
+                        s,
                         entry,
-                        stream.format,
+                        stream,
                         movie,
-                        stream
+                        button
                     );
-
-                    recordPayload(s, payload, stream);
-
-                    cleanup(s);
-                    restoreButton();
-
-                    lastDiagnostic = s.log;
-
-                    if (movie.id && L.Favorite) {
-                        L.Favorite.add('history', movie, 100);
-                    }
-
-                    L.Player.play(payload);
                 });
             })
             .catch(function (error) {
