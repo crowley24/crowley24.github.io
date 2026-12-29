@@ -1,15 +1,15 @@
+
 /*
- * Lift AutoPlay v1.3.0
+ * Lift AutoPlay v1.3.1
  * Automatic playback from Lift in Lampa
  *
- * New in v1.3.0:
- * - Audio dubbing selection menu before playback
- * - DASH/HLS audio track mapping to Lift studio names
- * - Separate stereo / 5.1 options when available
- * - Just+ Player audio_index support
- * - audio_label only when it matches the actual manifest label
- * - Best available video quality is selected before dubbing menu
- * - Automatic playback option when track mapping is unavailable
+ * Fixed in v1.3.1:
+ * - Recognizes malformed DASH language codes r10-r99.
+ * - Maps DASH tracks to Lift audio.names by numeric suffix.
+ * - Uses HLS metadata as a positional fallback when DASH labels are incomplete.
+ * - Never uses DASH Representation ID as audio_index.
+ * - Preserves actual manifest audio position for external players.
+ * - Keeps hidden/service tracks filtered.
  *
  * Preserved:
  * - Automatic movie search
@@ -36,7 +36,7 @@
 (function (root) {
     'use strict';
 
-    var VERSION = '1.3.0';
+    var VERSION = '1.3.1';
 
     if (root.lampa_lift_autoplay_ready) return;
     root.lampa_lift_autoplay_ready = true;
@@ -183,7 +183,6 @@
             },
 
             preferred_server: preferred || null,
-
             requests: [],
             searches: [],
             playlist: null,
@@ -627,10 +626,6 @@
         return matches.length === 1 ? matches[0] : null;
     }
 
-    /*
-     * Обробка аудіодоріжок Lift.
-     */
-
     function processAudio(audio) {
         audio = audio || {};
 
@@ -755,7 +750,6 @@
                     : String(item.episode == null ? '' : item.episode),
                 label: String(item.episode_label || item.episode || ''),
                 streams: available,
-
                 tracks: processedAudio.tracks,
                 hidden_tracks: processedAudio.hidden,
 
@@ -799,7 +793,7 @@
     }
 
     /*
-     * HLS.
+     * HLS
      */
 
     function parseHLSAttributes(line) {
@@ -885,7 +879,7 @@
     }
 
     /*
-     * DASH.
+     * DASH
      */
 
     function inspectDASH(text) {
@@ -1133,12 +1127,9 @@
             width: variants.length ? variants[0].width : 0,
             height: variants.length ? variants[0].height : 0,
             bitrate: variants.length ? variants[0].bitrate : 0,
-
             variants: variants,
-
             audio_tracks: audioTracks,
             audio_groups: audioGroups,
-
             dash: dash,
             hls: hls
         };
@@ -1270,25 +1261,22 @@
     }
 
     /*
-     * Сопоставление ID аудиодорожки в манифесте
-     * с исходным индексом audio.names из Lift.
+     * v1.3.1: ВИПРАВЛЕНЕ РОЗПІЗНАВАННЯ ІНДЕКСІВ DASH.
      *
-     * Примеры:
-     * rus0      -> Lift audio.names[0]
-     * ukr5      -> Lift audio.names[5]
-     * eng6      -> Lift audio.names[6]
-     * rus0_51   -> Lift audio.names[0], 5.1
+     * Приклади:
+     * ru0  -> 0
+     * ru9  -> 9
+     * r10  -> 10
+     * r20  -> 20
+     * r23  -> 23
      *
-     * audio_index для внешнего плеера — позиция дорожки
-     * в списке аудиодорожек манифеста, а не цифра
-     * в идентификаторе rus0 / ukr5.
+     * Representation id не використовується як індекс.
      */
 
     function sourceAudioIndex(track) {
         if (!track) return -1;
 
         var candidates = [
-            track.id,
             track.language,
             track.label,
             track.group_id,
@@ -1296,11 +1284,22 @@
         ];
 
         for (var i = 0; i < candidates.length; i++) {
-            var value = String(candidates[i] || '');
+            var value = String(candidates[i] || '').trim();
 
             var match = value.match(
                 /(?:rus|ukr|eng|ru|uk|en)[_-]?(\d+)/i
             );
+
+            if (match) {
+                return Number(match[1]);
+            }
+
+            /*
+             * Спеціальний випадок Lift DASH:
+             * сервер обрізає ru10 до r10,
+             * ru20 до r20 тощо.
+             */
+            match = value.match(/^r[_-]?(\d+)$/i);
 
             if (match) {
                 return Number(match[1]);
@@ -1354,6 +1353,49 @@
         );
     }
 
+    /*
+     * Допоміжна перевірка HLS:
+     * використовуємо HLS лише як позиційний резерв,
+     * якщо кількість доріжок DASH та HLS збігається.
+     */
+    function hlsFallbackIndex(stream, position, dashCount) {
+        if (!stream || !stream.info || !stream.info._hls_audio_tracks) {
+            return -1;
+        }
+
+        var hlsTracks = stream.info._hls_audio_tracks;
+
+        if (
+            !Array.isArray(hlsTracks) ||
+            hlsTracks.length !== dashCount ||
+            position < 0 ||
+            position >= hlsTracks.length
+        ) {
+            return -1;
+        }
+
+        var hls = hlsTracks[position] || {};
+
+        var candidates = [
+            hls.language,
+            hls.label,
+            hls.group_id,
+            hls.name
+        ];
+
+        for (var i = 0; i < candidates.length; i++) {
+            var value = String(candidates[i] || '').trim();
+
+            var match = value.match(
+                /(?:rus|ukr|eng|ru|uk|en)[_-]?(\d+)/i
+            );
+
+            if (match) return Number(match[1]);
+        }
+
+        return -1;
+    }
+
     function buildAudioChoices(entry, stream) {
         var manifestTracks = stream.info &&
             Array.isArray(stream.info.audio_tracks)
@@ -1365,10 +1407,30 @@
 
         manifestTracks.forEach(function (manifestTrack, position) {
             var liftIndex = sourceAudioIndex(manifestTrack);
+            var mappingMethod = 'language_suffix';
+
+            /*
+             * HLS fallback не застосовується автоматично,
+             * якщо DASH має власний валідний індекс.
+             */
+            if (liftIndex < 0) {
+                liftIndex = hlsFallbackIndex(
+                    stream,
+                    position,
+                    manifestTracks.length
+                );
+
+                if (liftIndex >= 0) {
+                    mappingMethod = 'hls_position';
+                }
+            }
 
             if (liftIndex < 0) {
                 unmapped.push({
                     audio_index: position,
+                    representation_id: manifestTrack.id || null,
+                    language: manifestTrack.language || null,
+                    label: manifestTrack.label || null,
                     manifest_track: manifestTrack
                 });
 
@@ -1383,6 +1445,7 @@
                 unmapped.push({
                     audio_index: position,
                     lift_index: liftIndex,
+                    reason: 'lift_track_hidden_or_missing',
                     manifest_track: manifestTrack
                 });
 
@@ -1408,35 +1471,44 @@
 
             choices.push({
                 title: title,
+
                 subtitle: channel
                     ? 'Доріжка ' + (position + 1) + ' · ' + channel
                     : 'Доріжка ' + (position + 1),
 
+                /*
+                 * Це позиція у списку аудіодоріжок маніфесту.
+                 * Не DASH Representation id.
+                 */
                 audio_index: position,
+
                 lift_index: liftIndex,
                 audio_label: manifestTrack.label || '',
                 lift_name: liftTrack.name,
                 channels: channel,
+                mapping_method: mappingMethod,
                 manifest_track: manifestTrack,
                 commentary: isCommentary(manifestTrack)
             });
         });
 
-        if (safelySortAudioChoices) {
-            choices.sort(function (a, b) {
-                var left = entry.tracks.filter(function (item) {
-                    return item.id === a.lift_index;
-                })[0];
+        /*
+         * Порядок у меню — audio.order Lift.
+         * audio_index при цьому залишається незмінним.
+         */
+        choices.sort(function (a, b) {
+            var left = entry.tracks.filter(function (item) {
+                return item.id === a.lift_index;
+            })[0];
 
-                var right = entry.tracks.filter(function (item) {
-                    return item.id === b.lift_index;
-                })[0];
+            var right = entry.tracks.filter(function (item) {
+                return item.id === b.lift_index;
+            })[0];
 
-                return (left ? left.order : 999) -
-                    (right ? right.order : 999) ||
-                    a.audio_index - b.audio_index;
-            });
-        }
+            return (left ? left.order : 999) -
+                (right ? right.order : 999) ||
+                a.audio_index - b.audio_index;
+        });
 
         return {
             choices: choices,
@@ -1444,12 +1516,6 @@
             manifest_count: manifestTracks.length
         };
     }
-
-    /*
-     * Прапорець винесений окремо, щоб не змінювати
-     * порядок індексів аудіодоріжок у самому маніфесті.
-     */
-    var safelySortAudioChoices = false;
 
     /*
      * Формування payload.
@@ -1533,27 +1599,20 @@
                         lift_index: selectedAudio.lift_index,
                         lift_name: selectedAudio.lift_name,
                         manifest_label: selectedAudio.audio_label,
-                        channels: selectedAudio.channels
+                        channels: selectedAudio.channels,
+                        mapping_method: selectedAudio.mapping_method
                     }
                     : null
             }
         };
 
-        /*
-         * Just+ Player:
-         * Lampa 1.13.3+ передає audio_index у playlist API.
-         *
-         * audio_label не передаємо, якщо в маніфесті
-         * немає такої самої назви. Інакше Just+ може
-         * відхилити audio_index через невідповідність label.
-         *
-         * Для інших зовнішніх плеєрів ці поля залишаються
-         * best-effort сумісністю.
-         */
-
         if (selectedAudio) {
             payload.audio_index = selectedAudio.audio_index;
 
+            /*
+             * Не передаємо Lift studio name як audio_label:
+             * це не обов'язково реальний label маніфесту.
+             */
             if (
                 selectedAudio.audio_label &&
                 selectedAudio.audio_label === selectedAudio.lift_name
@@ -1758,6 +1817,7 @@
                 manifest_audio_count: mapped.manifest_count,
                 mapped_count: choices.length,
                 unmapped: mapped.unmapped,
+
                 choices: choices.map(function (item) {
                     return {
                         title: item.title,
@@ -1765,7 +1825,8 @@
                         lift_index: item.lift_index,
                         lift_name: item.lift_name,
                         manifest_label: item.audio_label,
-                        channels: item.channels
+                        channels: item.channels,
+                        mapping_method: item.mapping_method
                     };
                 })
             };
@@ -1798,7 +1859,8 @@
                         lift_index: selectedAudio.lift_index,
                         lift_name: selectedAudio.lift_name,
                         manifest_label: selectedAudio.audio_label,
-                        channels: selectedAudio.channels
+                        channels: selectedAudio.channels,
+                        mapping_method: selectedAudio.mapping_method
                     }
                     : {
                         automatic: true
@@ -1830,10 +1892,6 @@
                 new Error('Lampa.Select недоступен')
             );
 
-            /*
-             * Резервний варіант для старих збірок Lampa:
-             * запускаємо автоматичний вибір плеєра.
-             */
             notify('Меню озвучення недоступне. Запускаю автоматичний вибір');
             start(null);
             return;
@@ -1850,11 +1908,6 @@
                 });
             });
         } else {
-            /*
-             * Не підставляємо індекс із audio.names навмання:
-             * він не обов'язково відповідає позиції доріжки
-             * в реальному медіапотоці.
-             */
             items.push({
                 title: 'Автоматично — вибір плеєра',
                 subtitle: 'Не вдалося точно зіставити доріжки',
@@ -2057,10 +2110,8 @@
                     if (s.closed) return;
 
                     /*
-                     * Важливо:
-                     * спочатку обираємо найкращу якість,
-                     * потім показуємо список доріжок саме
-                     * для цього маніфесту.
+                     * Спочатку обираємо якість,
+                     * потім показуємо меню аудіодоріжок.
                      */
                     openAudioMenu(
                         s,
