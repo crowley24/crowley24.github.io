@@ -1,25 +1,23 @@
 
 /*
- * Lift v0.4.0
+ * Lift v0.4.1
  * Dark / Gold interface + Cinematic Loader
  *
- * Based on Lift Premium v0.4.0
+ * Based on Lift v0.4.0
+ *
+ * v0.4.1:
+ * - Real cache-first playlist loading
+ * - Cached playlist is displayed immediately
+ * - Background playlist refresh
+ * - Automatic playback fallback: AV1 -> VP9 -> HLS
+ * - Expanded DASH HDR metadata detection
+ * - Inherited DASH color metadata
+ * - SupplementalProperty / EssentialProperty parsing
+ * - Intentional request cancellation excluded from errors
+ * - Improved diagnostics
  *
  * Branding:
- * - Removed PREMIUM branding
  * - LIFT is the only visible brand name
- *
- * Features:
- * - Playlist cache (10 minutes)
- * - Automatic format selection: AV1 -> VP9 -> HLS
- * - Manual format selection remains available
- * - Codec detection from HLS / DASH manifests
- * - HDR detection only when explicitly declared
- * - Extended stream metadata
- * - Request diagnostics
- * - Copyable diagnostic report
- * - Persistent settings
- * - Graceful fallback to the original playback flow
  *
  * Preserved:
  * - Lift API discovery
@@ -39,7 +37,7 @@
 (function (root) {
     'use strict';
 
-    var VERSION = '0.4.0';
+    var VERSION = '0.4.1';
 
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
@@ -56,16 +54,13 @@
 
     var PREMIUM_CSS = [
         '.lift-premium { --lift-gold:#d6b36a; --lift-gold-soft:rgba(214,179,106,.16); position:relative; }',
-
         '.lift-premium .explorer__files-head { border-bottom:1px solid rgba(214,179,106,.2); }',
-
         '.lift-premium .lift-brand { display:flex; align-items:center; gap:13px; padding:15px 18px 13px; margin-bottom:7px; border-bottom:1px solid rgba(214,179,106,.16); }',
         '.lift-premium .lift-brand__logo { width:43px; height:43px; flex-shrink:0; display:flex; align-items:center; justify-content:center; border:1px solid rgba(214,179,106,.55); border-radius:12px; color:#e3c17c; font-size:19px; font-weight:900; letter-spacing:-1.5px; background:linear-gradient(145deg,rgba(214,179,106,.19),rgba(214,179,106,.035)); box-shadow:0 3px 15px rgba(0,0,0,.22); }',
         '.lift-premium .lift-brand__text { min-width:0; }',
         '.lift-premium .lift-brand__title { color:#f1e5ce; font-size:19px; font-weight:800; letter-spacing:3px; line-height:1.2; }',
         '.lift-premium .lift-brand__subtitle { margin-top:4px; color:#a99b82; font-size:9px; font-weight:600; letter-spacing:2px; }',
         '.lift-premium .lift-brand__version { margin-left:auto; align-self:center; color:#bca36f; border:1px solid rgba(214,179,106,.25); border-radius:20px; padding:4px 8px; font-size:9px; letter-spacing:.5px; }',
-
         '.lift-premium .online { margin:5px 9px; border:1px solid rgba(255,255,255,.055); border-radius:10px; background:rgba(255,255,255,.025); transition:background .15s,border-color .15s; overflow:hidden; }',
         '.lift-premium .online__body { padding:12px 14px; }',
         '.lift-premium .online__title { color:#e8e5df; font-weight:600; font-size:15px; line-height:1.35; }',
@@ -81,15 +76,11 @@
         '.lift-premium .online__title, .lift-premium .online__quality { overflow-wrap:anywhere; }',
         '.lift-premium .online__quality { letter-spacing:.1px; }',
         '.lift-premium .online.focus { transform:translateX(2px); }',
-
         '.lift-premium .lift-settings-row .online__title { color:#e3c17c; }',
         '.lift-premium .lift-settings-row .online__quality { color:#aaa18e; }',
-
         '.lift-premium .lift-diagnostic-row .online__title { color:#cbb98f; }',
-
         '.lift-premium .lift-loader { position:absolute; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center; padding:20px; background:radial-gradient(ellipse at 50% 42%,rgba(42,35,23,.97) 0%,rgba(17,18,20,.985) 48%,rgba(10,11,13,.995) 100%); opacity:1; visibility:visible; pointer-events:auto; transition:opacity .35s ease,visibility .35s ease; }',
         '.lift-premium .lift-loader.is-hidden { opacity:0; visibility:hidden; pointer-events:none; }',
-
         '.lift-loader__content { width:100%; max-width:340px; display:flex; flex-direction:column; align-items:center; text-align:center; }',
         '.lift-loader__symbol { position:relative; width:112px; height:112px; display:flex; align-items:center; justify-content:center; margin-bottom:28px; }',
         '.lift-loader__ring { position:absolute; inset:0; border-radius:50%; border:2px solid rgba(214,179,106,.12); border-top-color:#e4c47d; border-right-color:rgba(214,179,106,.65); animation:lift-loader-spin 1.5s linear infinite; box-shadow:0 0 22px rgba(214,179,106,.08),inset 0 0 18px rgba(214,179,106,.035); }',
@@ -105,12 +96,10 @@
         '.lift-loader__progress { position:relative; width:170px; height:2px; margin-top:27px; overflow:hidden; border-radius:5px; background:rgba(214,179,106,.12); }',
         '.lift-loader__progress:after { content:""; position:absolute; top:0; left:-45%; width:42%; height:100%; border-radius:5px; background:linear-gradient(90deg,transparent,#d6b36a,#f3dda8,transparent); box-shadow:0 0 9px rgba(214,179,106,.55); animation:lift-loader-progress 1.65s ease-in-out infinite; }',
         '.lift-loader__footer { margin-top:23px; color:rgba(190,169,127,.5); font-size:8px; font-weight:600; letter-spacing:2px; }',
-
         '@keyframes lift-loader-spin { to { transform:rotate(360deg); } }',
         '@keyframes lift-loader-spin-reverse { to { transform:rotate(-360deg); } }',
         '@keyframes lift-loader-pulse { 0%,100% { transform:scale(1); box-shadow:0 0 28px rgba(214,179,106,.12); } 50% { transform:scale(1.045); box-shadow:0 0 36px rgba(214,179,106,.22); } }',
         '@keyframes lift-loader-progress { 0% { left:-45%; } 100% { left:110%; } }',
-
         '@media (max-width:600px) {',
         '.lift-premium .lift-brand { padding:12px 12px; }',
         '.lift-premium .online { margin:4px 5px; }',
@@ -471,14 +460,32 @@
     function manifestMetadata(text, format) {
         var variants = [];
 
-        var result = {
-            width: 0,
-            height: 0,
-            bitrate: 0,
-            videoOnly: format !== 'hls',
-            codec: '',
-            hdr: ''
-        };
+        function detectHDR(value) {
+            value = String(value || '').toLowerCase()
+                .replace(/[_\s]+/g, '-');
+
+            if (/arib-std-b67|hlg|2100-?40/.test(value)) {
+                return 'HLG';
+            }
+
+            if (/smpte-?st-?2084|st-2084|pq|2084/.test(value)) {
+                return 'HDR10';
+            }
+
+            if (/dolby.?vision|dvh1|dvhe/.test(value)) {
+                return 'Dolby Vision';
+            }
+
+            if (/smpte-?st-?2094|hdr10\+|hdr10plus/.test(value)) {
+                return 'HDR10+';
+            }
+
+            if (/bt2020|bt\.2020|rec2020/.test(value)) {
+                return 'HDR';
+            }
+
+            return '';
+        }
 
         function add(width, height, bandwidth, codec, hdr) {
             var w = Number(width);
@@ -497,17 +504,6 @@
                 codec: codec || '',
                 hdr: hdr || ''
             });
-        }
-
-        function detectHDR(value) {
-            value = String(value || '').toLowerCase();
-
-            if (/smpte.?st.?2084|pq|bt2020|arib-std-b67|hlg/.test(value)) {
-                if (/hlg|arib-std-b67/.test(value)) return 'HLG';
-                return 'HDR';
-            }
-
-            return '';
         }
 
         if (format === 'hls') {
@@ -541,7 +537,10 @@
                     size[2],
                     attrs.BANDWIDTH,
                     codec,
-                    detectHDR(attrs['VIDEO-RANGE'])
+                    detectHDR(
+                        String(attrs['VIDEO-RANGE'] || '') + ' ' +
+                        String(attrs.CODECS || '')
+                    )
                 );
             });
         } else if (root.DOMParser) {
@@ -554,23 +553,85 @@
 
             var reps = doc.getElementsByTagNameNS('*', 'Representation');
 
+            function attrFromAncestors(node, name) {
+                var current = node;
+
+                while (current && current.getAttribute) {
+                    var value = current.getAttribute(name);
+                    if (value) return value;
+                    current = current.parentNode;
+                }
+
+                return '';
+            }
+
+            function metadataFromTree(node) {
+                var values = [];
+                var names = [
+                    'colorPrimaries',
+                    'transferCharacteristics',
+                    'matrixCoefficients',
+                    'videoRange',
+                    'codecs',
+                    'profile',
+                    'value',
+                    'schemeIdUri'
+                ];
+
+                var current = node;
+
+                while (current && current.getAttribute) {
+                    names.forEach(function (name) {
+                        var value = current.getAttribute(name);
+                        if (value) values.push(value);
+                    });
+
+                    current = current.parentNode;
+                }
+
+                var properties = doc.getElementsByTagNameNS('*', 'SupplementalProperty');
+
+                for (var p = 0; p < properties.length; p++) {
+                    var prop = properties[p];
+                    var scheme = prop.getAttribute('schemeIdUri') || '';
+                    var value = prop.getAttribute('value') || '';
+
+                    if (node === prop.parentNode ||
+                        (node.compareDocumentPosition &&
+                            (node.compareDocumentPosition(prop) & 16))) {
+                        values.push(scheme, value);
+                    }
+                }
+
+                var essential = doc.getElementsByTagNameNS('*', 'EssentialProperty');
+
+                for (var e = 0; e < essential.length; e++) {
+                    var ep = essential[e];
+                    var epScheme = ep.getAttribute('schemeIdUri') || '';
+                    var epValue = ep.getAttribute('value') || '';
+
+                    if (node === ep.parentNode ||
+                        (node.compareDocumentPosition &&
+                            (node.compareDocumentPosition(ep) & 16))) {
+                        values.push(epScheme, epValue);
+                    }
+                }
+
+                return values.join(' ');
+            }
+
             for (var i = 0; i < reps.length; i++) {
                 var rep = reps[i];
                 var adaptation = rep.parentNode;
 
-                var mime = rep.getAttribute('mimeType') ||
-                    adaptation.getAttribute('mimeType') || '';
-
-                var type = rep.getAttribute('contentType') ||
-                    adaptation.getAttribute('contentType') || '';
+                var mime = attrFromAncestors(rep, 'mimeType') || '';
+                var type = attrFromAncestors(rep, 'contentType') || '';
 
                 if (type !== 'video' && mime.indexOf('video/') !== 0) {
                     continue;
                 }
 
-                var codecValue = rep.getAttribute('codecs') ||
-                    adaptation.getAttribute('codecs') || '';
-
+                var codecValue = attrFromAncestors(rep, 'codecs') || '';
                 var codec = '';
 
                 if (/av01/i.test(codecValue)) codec = 'AV1';
@@ -578,21 +639,16 @@
                 else if (/hev1|hvc1/i.test(codecValue)) codec = 'HEVC';
                 else if (/avc1/i.test(codecValue)) codec = 'H.264';
 
-                var color = [
-                    rep.getAttribute('colorPrimaries'),
-                    rep.getAttribute('transferCharacteristics'),
-                    adaptation.getAttribute('colorPrimaries'),
-                    adaptation.getAttribute('transferCharacteristics')
-                ].filter(Boolean).join(' ');
+                var color = metadataFromTree(rep);
+                var hdr = detectHDR(color);
 
                 add(
-                    rep.getAttribute('width') ||
-                        adaptation.getAttribute('width'),
-                    rep.getAttribute('height') ||
-                        adaptation.getAttribute('height'),
-                    rep.getAttribute('bandwidth'),
+                    attrFromAncestors(rep, 'width'),
+                    attrFromAncestors(rep, 'height'),
+                    rep.getAttribute('bandwidth') ||
+                        attrFromAncestors(rep, 'bandwidth'),
                     codec,
-                    detectHDR(color)
+                    hdr
                 );
             }
         }
@@ -604,9 +660,7 @@
 
         if (!variants.length) return null;
 
-        result = variants[0];
-
-        return result;
+        return variants[0];
     }
 
     function metadataLabel(info) {
@@ -674,14 +728,34 @@
         lastStatus: '',
         requests: 0,
         errors: 0,
+        cancelled: 0,
         cacheHits: 0,
         cacheMisses: 0,
+        cacheRefreshes: 0,
+        cacheRefreshErrors: 0,
+        formatFallbacks: 0,
         lastError: '',
         lastFormat: '',
         lastHost: ''
     };
 
+    function isCancelled(error) {
+        var message = String(
+            error && error.message ? error.message : error || ''
+        ).toLowerCase();
+
+        return message === 'cancelled' ||
+            message === 'abort' ||
+            message === 'aborted' ||
+            message.indexOf('запит перервано') >= 0;
+    }
+
     function recordError(error) {
+        if (isCancelled(error)) {
+            diagnostics.cancelled++;
+            return;
+        }
+
         diagnostics.errors++;
         diagnostics.lastError = String(
             error && error.message ? error.message : error || 'Unknown error'
@@ -695,6 +769,8 @@
         };
 
         s.abort = function () {
+            if (s.closed) return;
+
             s.closed = true;
 
             s.pending.slice().forEach(function (xhr) {
@@ -715,6 +791,7 @@
 
             var xhr = new XMLHttpRequest();
             var started = Date.now();
+            var completed = false;
 
             diagnostics.requests++;
             diagnostics.lastRequest = String(url).replace(/^https?:\/\/[^/]+/, '');
@@ -722,6 +799,9 @@
             s.pending.push(xhr);
 
             function finish(error, value) {
+                if (completed) return;
+                completed = true;
+
                 var i = s.pending.indexOf(xhr);
 
                 if (i >= 0) s.pending.splice(i, 1);
@@ -767,7 +847,7 @@
             };
 
             xhr.onabort = function () {
-                finish(new Error('Запит перервано'));
+                finish(new Error(s.closed ? 'cancelled' : 'Запит перервано'));
             };
 
             xhr.send();
@@ -886,14 +966,15 @@
                 if (format === 'hls' ?
                     !/^\s*#EXTM3U/.test(text) :
                     !/<MPD[\s>]/.test(text)) {
-                    throw new Error('invalid manifest');
+                    throw new Error('Некоректний маніфест ' + format);
                 }
 
                 return {
                     url: candidates[i],
                     text: text
                 };
-            }).catch(function () {
+            }).catch(function (error) {
+                if (isCancelled(error)) throw error;
                 return next(i + 1);
             });
         }
@@ -1084,15 +1165,20 @@
             '',
             'Requests: ' + diagnostics.requests,
             'Errors: ' + diagnostics.errors,
+            'Cancelled: ' + diagnostics.cancelled,
             'Last request: ' + diagnostics.lastRequest,
             'Last duration: ' + diagnostics.lastDuration + ' ms',
             'Last status: ' + diagnostics.lastStatus,
             'Last host: ' + diagnostics.lastHost,
             'Last format: ' + diagnostics.lastFormat,
+            '',
             'Cache hits: ' + diagnostics.cacheHits,
             'Cache misses: ' + diagnostics.cacheMisses,
-            'Last error: ' + diagnostics.lastError,
+            'Cache refreshes: ' + diagnostics.cacheRefreshes,
+            'Cache refresh errors: ' + diagnostics.cacheRefreshErrors,
+            'Format fallbacks: ' + diagnostics.formatFallbacks,
             '',
+            'Last error: ' + diagnostics.lastError,
             'Preferred server: ' + (preferred || 'not selected')
         ].join('\n');
     }
@@ -1182,6 +1268,8 @@
                     'Отримання списку доступних відеопотоків' :
                 status === 'Перевірка відеопотоку' ?
                     'Перевірка доступності обраного джерела' :
+                status === 'Оновлення плейлиста' ?
+                    'Оновлення списку відеопотоків у фоні' :
                     'Будь ласка, зачекайте'
             );
         }
@@ -1387,7 +1475,7 @@
             row(
                 'Кеш плейлистів: ' +
                     (settings.playlistCache ? 'Увімкнено' : 'Вимкнено'),
-                'Термін зберігання: 10 хвилин',
+                'Термін зберігання: 10 хвилин · кеш спочатку, оновлення у фоні',
                 function () {
                     settings.playlistCache = !settings.playlistCache;
                     saveSettings();
@@ -1625,6 +1713,19 @@
             });
         };
 
+        /*
+         * Cache-first playlist loading.
+         *
+         * When a valid cache exists:
+         * 1. Render cached entries immediately.
+         * 2. Hide the loader.
+         * 3. Refresh the playlist in the background.
+         * 4. Replace the visible list only if refreshed data arrives.
+         *
+         * The background request belongs to the current job, so it is
+         * automatically cancelled when the user leaves or starts playback.
+         */
+
         this.load = function () {
             clear();
 
@@ -1636,9 +1737,52 @@
 
             if (cache && cache.length) {
                 diagnostics.cacheHits++;
-            } else {
-                diagnostics.cacheMisses++;
+
+                all = cache;
+
+                finish();
+                drawEntries();
+
+                diagnostics.cacheRefreshes++;
+
+                api(
+                    s,
+                    '/playlist?id=' + encodeURIComponent(selectedId),
+                    entries,
+                    true,
+                    null
+                ).then(function (items) {
+                    if (!live(s)) return;
+
+                    all = items;
+
+                    try {
+                        if (settings.playlistCache) {
+                            playlistCacheSet(selectedId, items);
+                        }
+                    } catch (_) {}
+
+                    drawEntries();
+
+                    L.Noty.show('Плейлист Lift оновлено');
+                }).catch(function (err) {
+                    if (!live(s)) return;
+
+                    diagnostics.cacheRefreshErrors++;
+
+                    if (!isCancelled(err)) {
+                        diagnostics.lastError = String(
+                            err && err.message ? err.message : err
+                        ).slice(0, 300);
+                    }
+
+                    // Keep the already displayed cached playlist.
+                });
+
+                return;
             }
+
+            diagnostics.cacheMisses++;
 
             api(
                 s,
@@ -1663,22 +1807,23 @@
                 drawEntries();
             }).catch(function (err) {
                 if (!live(s)) return;
-
-                if (cache && cache.length) {
-                    all = cache;
-                    finish();
-
-                    L.Noty.show(
-                        'Сервер Lift недоступний. Використано кеш плейлиста.'
-                    );
-
-                    drawEntries();
-                    return;
-                }
-
                 error(s, err, self.load);
             });
         };
+
+        /*
+         * Playback format fallback.
+         *
+         * Automatic mode:
+         * AV1 -> VP9 -> HLS
+         *
+         * Manual mode:
+         * The selected format is tried first and is not silently replaced.
+         *
+         * A successful manifest check confirms that the manifest can be
+         * reached and parsed. It does not guarantee decoder compatibility
+         * or availability of every media segment.
+         */
 
         this.play = function (entry) {
             if (busy || !current()) return;
@@ -1691,12 +1836,93 @@
             save();
 
             var s = begin('Перевірка відеопотоку');
-            var chosenFormat = format;
 
-            diagnostics.lastFormat = chosenFormat;
+            var initialFormat = format;
+            var automatic = Boolean(settings.autoFormat);
+            var available = Object.keys(entry.streams || {});
+            var candidates = [];
 
-            probe(s, entry, chosenFormat).then(function (url) {
+            if (automatic) {
+                FORMAT_PRIORITY.forEach(function (f) {
+                    if (available.indexOf(f) >= 0) {
+                        candidates.push(f);
+                    }
+                });
+            } else {
+                candidates.push(initialFormat);
+            }
+
+            candidates = unique(candidates);
+
+            if (!candidates.length) {
+                finish();
+                L.Noty.show('Для цього відео немає доступного формату');
+                return;
+            }
+
+            var attemptErrors = [];
+
+            function attempt(index) {
+                if (!live(s)) {
+                    return Promise.reject(new Error('cancelled'));
+                }
+
+                if (index >= candidates.length) {
+                    var message = attemptErrors.length ?
+                        attemptErrors[attemptErrors.length - 1] :
+                        'Не вдалося перевірити відеопотік';
+
+                    return Promise.reject(new Error(message));
+                }
+
+                var candidate = candidates[index];
+
+                setLoaderStatus(
+                    index === 0 ?
+                        'Перевірка відеопотоку' :
+                        'Перехід на ' + formatLabels[candidate]
+                );
+
+                diagnostics.lastFormat = candidate;
+
+                return probe(s, entry, candidate).then(function (url) {
+                    return {
+                        format: candidate,
+                        url: url
+                    };
+                }).catch(function (err) {
+                    if (isCancelled(err)) throw err;
+
+                    attemptErrors.push(
+                        formatLabels[candidate] + ': ' +
+                        String(err.message || err)
+                    );
+
+                    if (automatic && index + 1 < candidates.length) {
+                        diagnostics.formatFallbacks++;
+                        return attempt(index + 1);
+                    }
+
+                    throw err;
+                });
+            }
+
+            attempt(0).then(function (result) {
                 if (!live(s)) return;
+
+                var chosenFormat = result.format;
+
+                format = chosenFormat;
+                diagnostics.lastFormat = chosenFormat;
+
+                if (chosenFormat !== initialFormat) {
+                    save();
+
+                    L.Noty.show(
+                        'Формат недоступний. Використовується ' +
+                        formatLabels[chosenFormat]
+                    );
+                }
 
                 finish();
 
@@ -1704,7 +1930,7 @@
                     entry,
                     chosenFormat,
                     movie,
-                    url
+                    result.url
                 );
 
                 var list = all.filter(function (e) {
@@ -1715,7 +1941,7 @@
                         e,
                         chosenFormat,
                         movie,
-                        e === entry ? url : undefined
+                        e === entry ? result.url : undefined
                     );
                 });
 
@@ -1734,9 +1960,11 @@
 
                 finish();
 
-                recordError(err);
-
-                L.Noty.show(escape(err.message));
+                L.Noty.show(escape(
+                    err && err.message ?
+                        err.message :
+                        'Не вдалося запустити відео'
+                ));
 
                 drawEntries();
             });
