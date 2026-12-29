@@ -1,6 +1,6 @@
 
 /*
- * Lift AutoPlay v1.1.0
+ * Lift AutoPlay v1.2.0
  * Automatic playback from Lift in Lampa
  *
  * Features:
@@ -9,9 +9,15 @@
  * - Automatic playlist retrieval
  * - HLS / DASH VP9 / DASH AV1
  * - Manifest resolution detection
- * - Audio track names from Lift API
+ * - DASH audio metadata inspection
+ * - HLS audio group inspection
+ * - Audio names from Lift API
+ * - audio.order support
+ * - audio.visible support
+ * - Hidden/service track filtering
+ * - Lampa translate.tracks language mapping
  * - External player support through Lampa.Player
- * - Just+ Player / VIY compatibility
+ * - Just+ Player / VIY compatibility attempt
  * - Server discovery and fallback mirrors
  * - Preferred server cache
  * - Playback error handling
@@ -24,7 +30,7 @@
 (function (root) {
     'use strict';
 
-    var VERSION = '1.1.0';
+    var VERSION = '1.2.0';
 
     if (root.lampa_lift_autoplay_ready) return;
     root.lampa_lift_autoplay_ready = true;
@@ -111,7 +117,6 @@
         }
     }
 
-    // Видаляємо query-параметри, де можуть бути тимчасові токени.
     function safeURL(value) {
         if (!value) return '';
 
@@ -224,11 +229,16 @@
                 episode: item.episode == null ? null : item.episode,
                 episode_label: item.episode_label || null,
 
-                // Головна інформація для перевірки назв озвучення.
                 audio: {
                     names: Array.isArray(audio.names)
                         ? audio.names.slice()
                         : [],
+                    order: Array.isArray(audio.order)
+                        ? audio.order.slice()
+                        : null,
+                    visible: Array.isArray(audio.visible)
+                        ? audio.visible.slice()
+                        : null,
                     raw: audio
                 },
 
@@ -258,14 +268,12 @@
     function captureApiResponse(s, path, server, data, value) {
         if (!s || !s.log) return;
 
-        var record = {
+        s.log.requests.push({
             time: new Date().toISOString(),
             server: safeURL(server),
             path: path,
             status: 'success'
-        };
-
-        s.log.requests.push(record);
+        });
 
         if (path.indexOf('/search?') === 0) {
             var items = data && Array.isArray(data.items)
@@ -286,7 +294,6 @@
 
                 total_items: items.length,
 
-                // Зберігаємо результати пошуку, потрібні для перевірки збігу.
                 items: items.slice(0, 50).map(function (item) {
                     return {
                         id: item && item.id || null,
@@ -612,9 +619,101 @@
         return matches.length === 1 ? matches[0] : null;
     }
 
+    /*
+     * Обробка аудіодоріжок Lift.
+     *
+     * audio.names  - початкові назви.
+     * audio.order  - порядок індексів.
+     * audio.visible - видимість відповідних індексів.
+     *
+     * Індекси доріжок зберігаються, щоб діагностика
+     * дозволяла зіставити назву Lift з метаданими маніфесту.
+     */
+
+    function processAudio(audio) {
+        audio = audio || {};
+
+        var names = Array.isArray(audio.names)
+            ? audio.names
+            : [];
+
+        var order = Array.isArray(audio.order)
+            ? audio.order
+            : null;
+
+        var visible = Array.isArray(audio.visible)
+            ? audio.visible
+            : null;
+
+        var indexes = [];
+
+        if (order && order.length) {
+            order.forEach(function (index) {
+                index = Number(index);
+
+                if (
+                    isFinite(index) &&
+                    Math.floor(index) === index &&
+                    index >= 0 &&
+                    index < names.length &&
+                    indexes.indexOf(index) < 0
+                ) {
+                    indexes.push(index);
+                }
+            });
+
+            // Якщо order неповний, додаємо відсутні індекси.
+            for (var i = 0; i < names.length; i++) {
+                if (indexes.indexOf(i) < 0) {
+                    indexes.push(i);
+                }
+            }
+        } else {
+            for (var j = 0; j < names.length; j++) {
+                indexes.push(j);
+            }
+        }
+
+        var tracks = [];
+        var hidden = [];
+
+        indexes.forEach(function (index, position) {
+            var rawName = String(names[index] || '').trim();
+
+            var isVisible = !visible ||
+                visible[index] !== false;
+
+            var isServiceName =
+                /^visible$/i.test(rawName);
+
+            var item = {
+                id: index,
+                order: position,
+                name: rawName,
+                visible: isVisible,
+                service: isServiceName
+            };
+
+            if (!rawName || !isVisible || isServiceName) {
+                hidden.push(item);
+                return;
+            }
+
+            tracks.push(item);
+        });
+
+        return {
+            tracks: tracks,
+            hidden: hidden,
+            original_names: names.slice(),
+            original_order: order ? order.slice() : null,
+            original_visible: visible ? visible.slice() : null
+        };
+    }
+
     function entries(data) {
         if (!data || typeof data !== 'object') {
-            throw new Error('Некорректный плейлист Lift');
+            throw new Error('Некоректний плейлист Lift');
         }
 
         var result = [];
@@ -634,18 +733,7 @@
             if (!Object.keys(available).length) return;
 
             var audio = item.audio || {};
-
-            var names = Array.isArray(audio.names)
-                ? audio.names
-                : [];
-
-            var tracks = names.map(function (name, index) {
-                return {
-                    id: index,
-                    name: String(name || '').trim() ||
-                        'Аудиодорожка ' + (index + 1)
-                };
-            });
+            var processedAudio = processAudio(audio);
 
             var subtitles = (Array.isArray(item.cc) ? item.cc : [])
                 .filter(function (sub) {
@@ -667,8 +755,18 @@
                     : String(item.episode == null ? '' : item.episode),
                 label: String(item.episode_label || item.episode || ''),
                 streams: available,
-                tracks: tracks,
+
+                tracks: processedAudio.tracks,
+                hidden_tracks: processedAudio.hidden,
+
+                audio_source: {
+                    names: processedAudio.original_names,
+                    order: processedAudio.original_order,
+                    visible: processedAudio.original_visible
+                },
+
                 subtitles: subtitles,
+
                 mirrors: Array.isArray(data.video_domains)
                     ? data.video_domains
                     : []
@@ -700,6 +798,360 @@
         return result;
     }
 
+    /*
+     * Розбір атрибутів HLS.
+     */
+
+    function parseHLSAttributes(line) {
+        var attrs = {};
+        var re = /([A-Z0-9-]+)=(?:"((?:[^"\\]|\\.)*)"|([^,]*))/g;
+        var match;
+
+        while ((match = re.exec(line || ''))) {
+            attrs[match[1]] =
+                match[2] == null
+                    ? String(match[3] || '').trim()
+                    : match[2].replace(/\\"/g, '"');
+        }
+
+        return attrs;
+    }
+
+    function inspectHLS(text) {
+        var lines = String(text || '').split(/\r?\n/);
+
+        var audioGroups = [];
+        var variants = [];
+        var mediaPlaylist = false;
+
+        lines.forEach(function (line) {
+            line = line.trim();
+
+            if (line.indexOf('#EXT-X-MEDIA:') === 0) {
+                var media = parseHLSAttributes(
+                    line.substring('#EXT-X-MEDIA:'.length)
+                );
+
+                if (media.TYPE === 'AUDIO') {
+                    audioGroups.push({
+                        group_id: media['GROUP-ID'] || null,
+                        name: media.NAME || null,
+                        language: media.LANGUAGE || null,
+                        default: media.DEFAULT || null,
+                        autoselect: media.AUTOSELECT || null,
+                        channels: media.CHANNELS || null,
+                        uri: safeURL(media.URI || '')
+                    });
+                }
+            }
+
+            if (line.indexOf('#EXT-X-STREAM-INF:') === 0) {
+                var attrs = parseHLSAttributes(
+                    line.substring('#EXT-X-STREAM-INF:'.length)
+                );
+
+                var size = /^(\d+)x(\d+)$/i.exec(
+                    attrs.RESOLUTION || ''
+                );
+
+                variants.push({
+                    width: size ? Number(size[1]) : 0,
+                    height: size ? Number(size[2]) : 0,
+                    bitrate: Number(attrs.BANDWIDTH || 0),
+                    codecs: attrs.CODECS || null,
+                    audio_group: attrs.AUDIO || null
+                });
+            }
+
+            if (
+                line.indexOf('#EXTINF:') === 0 ||
+                line.indexOf('#EXT-X-TARGETDURATION:') === 0
+            ) {
+                mediaPlaylist = true;
+            }
+        });
+
+        variants.sort(function (a, b) {
+            return b.width * b.height - a.width * a.height ||
+                b.bitrate - a.bitrate;
+        });
+
+        return {
+            audio_tracks: audioGroups,
+            variants: variants,
+            media_playlist: mediaPlaylist,
+            master_playlist: variants.length > 0
+        };
+    }
+
+    /*
+     * Розбір аудіо та відео DASH.
+     *
+     * Читаємо:
+     * - AdaptationSet mimeType/contentType
+     * - Representation id/codecs/bandwidth
+     * - lang
+     * - Label
+     * - Role
+     * - AudioChannelConfiguration
+     */
+
+    function inspectDASH(text) {
+        var result = {
+            audio_tracks: [],
+            video_tracks: [],
+            period_count: 0
+        };
+
+        if (!root.DOMParser) {
+            result.parser_available = false;
+            return result;
+        }
+
+        var doc;
+
+        try {
+            doc = new root.DOMParser().parseFromString(
+                text,
+                'application/xml'
+            );
+        } catch (e) {
+            result.error = 'Помилка XML parser';
+            return result;
+        }
+
+        if (
+            !doc ||
+            doc.getElementsByTagName('parsererror').length
+        ) {
+            result.error = 'Некоректний DASH XML';
+            return result;
+        }
+
+        function localName(node) {
+            return String(
+                node.localName ||
+                node.nodeName ||
+                ''
+            ).split(':').pop();
+        }
+
+        function children(node, name) {
+            var found = [];
+
+            for (var i = 0; i < node.childNodes.length; i++) {
+                var child = node.childNodes[i];
+
+                if (
+                    child.nodeType === 1 &&
+                    localName(child) === name
+                ) {
+                    found.push(child);
+                }
+            }
+
+            return found;
+        }
+
+        function firstChild(node, name) {
+            var list = children(node, name);
+            return list.length ? list[0] : null;
+        }
+
+        function attr(node, name) {
+            return node && node.getAttribute
+                ? node.getAttribute(name)
+                : null;
+        }
+
+        function labelText(node) {
+            if (!node) return null;
+
+            var value = node.textContent || '';
+
+            return value.trim() || null;
+        }
+
+        var periods = doc.getElementsByTagNameNS('*', 'Period');
+
+        result.period_count = periods.length;
+
+        for (var p = 0; p < periods.length; p++) {
+            var adaptations = children(periods[p], 'AdaptationSet');
+
+            for (var a = 0; a < adaptations.length; a++) {
+                var adaptation = adaptations[a];
+
+                var mime = attr(adaptation, 'mimeType') || '';
+                var contentType = attr(adaptation, 'contentType') || '';
+                var lang = attr(adaptation, 'lang') || null;
+                var adaptationCodecs = attr(adaptation, 'codecs') || null;
+
+                var labelNode = firstChild(adaptation, 'Label');
+                var label = labelText(labelNode);
+
+                var roleNode = firstChild(adaptation, 'Role');
+                var role = roleNode
+                    ? attr(roleNode, 'value')
+                    : null;
+
+                var channelNode = firstChild(
+                    adaptation,
+                    'AudioChannelConfiguration'
+                );
+
+                var channels = channelNode
+                    ? {
+                        scheme: attr(channelNode, 'schemeIdUri'),
+                        value: attr(channelNode, 'value')
+                    }
+                    : null;
+
+                var reps = children(adaptation, 'Representation');
+
+                var isAudio =
+                    contentType === 'audio' ||
+                    mime.indexOf('audio/') === 0;
+
+                var isVideo =
+                    contentType === 'video' ||
+                    mime.indexOf('video/') === 0;
+
+                if (!isAudio && !isVideo) {
+                    continue;
+                }
+
+                if (!reps.length) {
+                    reps = [adaptation];
+                }
+
+                reps.forEach(function (rep) {
+                    var repLabelNode = firstChild(rep, 'Label');
+
+                    var item = {
+                        id: attr(rep, 'id') || attr(adaptation, 'id'),
+                        language: attr(rep, 'lang') || lang,
+                        label: labelText(repLabelNode) || label,
+                        mime_type: attr(rep, 'mimeType') || mime || null,
+                        codecs: attr(rep, 'codecs') ||
+                            adaptationCodecs,
+                        bandwidth: Number(
+                            attr(rep, 'bandwidth') ||
+                            attr(adaptation, 'bandwidth') ||
+                            0
+                        ),
+                        role: role,
+                        channels: channels
+                    };
+
+                    if (isAudio) {
+                        result.audio_tracks.push(item);
+                    }
+
+                    if (isVideo) {
+                        item.width = Number(
+                            attr(rep, 'width') ||
+                            attr(adaptation, 'width') ||
+                            0
+                        );
+
+                        item.height = Number(
+                            attr(rep, 'height') ||
+                            attr(adaptation, 'height') ||
+                            0
+                        );
+
+                        result.video_tracks.push(item);
+                    }
+                });
+            }
+        }
+
+        return result;
+    }
+
+    function manifestMetadata(text, format) {
+        var variants = [];
+        var audioTracks = [];
+        var audioGroups = [];
+        var dash = null;
+        var hls = null;
+
+        function add(width, height, bitrate) {
+            var w = Number(width);
+            var h = Number(height);
+            var b = Number(bitrate);
+
+            if (
+                isFinite(w) &&
+                isFinite(h) &&
+                isFinite(b) &&
+                w > 0 &&
+                h > 0
+            ) {
+                variants.push({
+                    width: w,
+                    height: h,
+                    bitrate: b
+                });
+            }
+        }
+
+        if (format === 'hls') {
+            hls = inspectHLS(text);
+
+            variants = hls.variants.slice();
+
+            audioGroups = hls.audio_tracks.slice();
+
+            audioTracks = audioGroups.map(function (track) {
+                return {
+                    language: track.language,
+                    label: track.name,
+                    group_id: track.group_id,
+                    channels: track.channels,
+                    default: track.default,
+                    autoselect: track.autoselect
+                };
+            });
+        } else {
+            dash = inspectDASH(text);
+
+            if (dash && Array.isArray(dash.video_tracks)) {
+                dash.video_tracks.forEach(function (track) {
+                    add(
+                        track.width,
+                        track.height,
+                        track.bandwidth
+                    );
+                });
+            }
+
+            audioTracks = dash && Array.isArray(dash.audio_tracks)
+                ? dash.audio_tracks
+                : [];
+        }
+
+        variants.sort(function (a, b) {
+            return b.width * b.height - a.width * a.height ||
+                b.bitrate - a.bitrate;
+        });
+
+        return {
+            width: variants.length ? variants[0].width : 0,
+            height: variants.length ? variants[0].height : 0,
+            bitrate: variants.length ? variants[0].bitrate : 0,
+
+            variants: variants,
+
+            audio_tracks: audioTracks,
+            audio_groups: audioGroups,
+
+            dash: dash,
+            hls: hls
+        };
+    }
+
     function readManifest(s, entry, format) {
         var candidates = mediaCandidates(
             entry.streams[format],
@@ -728,7 +1180,7 @@
                     : /<MPD[\s>]/.test(text);
 
                 if (!valid) {
-                    throw new Error('Некорректный манифест');
+                    throw new Error('Некоректний маніфест');
                 }
 
                 var info = manifestMetadata(text, format);
@@ -738,7 +1190,15 @@
                         format: format,
                         url: safeURL(candidates[index]),
                         valid: true,
-                        resolution: info,
+                        resolution: {
+                            width: info.width,
+                            height: info.height,
+                            bitrate: info.bitrate
+                        },
+                        audio_tracks: info.audio_tracks,
+                        audio_groups: info.audio_groups,
+                        dash: info.dash,
+                        hls: info.hls,
                         content_type: format === 'hls'
                             ? 'HLS'
                             : 'DASH'
@@ -771,102 +1231,6 @@
         return next(0);
     }
 
-    function manifestMetadata(text, format) {
-        var variants = [];
-
-        function add(width, height, bitrate) {
-            var w = Number(width);
-            var h = Number(height);
-            var b = Number(bitrate);
-
-            if (
-                isFinite(w) &&
-                isFinite(h) &&
-                isFinite(b) &&
-                w > 0 &&
-                h > 0
-            ) {
-                variants.push({
-                    width: w,
-                    height: h,
-                    bitrate: b
-                });
-            }
-        }
-
-        if (format === 'hls') {
-            String(text).split(/\r?\n/).forEach(function (line) {
-                if (line.indexOf('#EXT-X-STREAM-INF:') !== 0) {
-                    return;
-                }
-
-                var attrs = {};
-                var match;
-                var re = /([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g;
-
-                while ((match = re.exec(line.slice(18)))) {
-                    attrs[match[1]] =
-                        match[2] == null ? match[3] : match[2];
-                }
-
-                var size = /^(\d+)x(\d+)$/i.exec(
-                    attrs.RESOLUTION || ''
-                );
-
-                if (size) {
-                    add(size[1], size[2], attrs.BANDWIDTH);
-                }
-            });
-        } else if (root.DOMParser) {
-            var doc = new root.DOMParser().parseFromString(
-                text,
-                'application/xml'
-            );
-
-            if (doc.getElementsByTagName('parsererror').length) {
-                return null;
-            }
-
-            var reps = doc.getElementsByTagNameNS(
-                '*',
-                'Representation'
-            );
-
-            for (var i = 0; i < reps.length; i++) {
-                var rep = reps[i];
-                var parent = rep.parentNode;
-
-                var mime = rep.getAttribute('mimeType') ||
-                    parent.getAttribute('mimeType') || '';
-
-                var type = rep.getAttribute('contentType') ||
-                    parent.getAttribute('contentType') || '';
-
-                if (
-                    type !== 'video' &&
-                    mime.indexOf('video/') !== 0
-                ) {
-                    continue;
-                }
-
-                add(
-                    rep.getAttribute('width') ||
-                        parent.getAttribute('width'),
-                    rep.getAttribute('height') ||
-                        parent.getAttribute('height'),
-                    rep.getAttribute('bandwidth')
-                );
-            }
-        }
-
-        variants.sort(function (a, b) {
-            return b.width * b.height - a.width * a.height ||
-                b.bitrate - a.bitrate;
-        });
-
-        return variants[0] || null;
-    }
-
     function scoreFormat(format, info) {
         var resolution = info
             ? info.width * info.height
@@ -896,13 +1260,13 @@
 
         return Promise.all(tasks).then(function (results) {
             if (s.closed) {
-                throw new Error('Запуск отменён');
+                throw new Error('Запуск отменено');
             }
 
             results = results.filter(Boolean);
 
             if (!results.length) {
-                throw new Error('Не удалось получить видеопоток');
+                throw new Error('Не вдалося отримати відеопотік');
             }
 
             results.sort(function (a, b) {
@@ -912,6 +1276,17 @@
             return results[0];
         });
     }
+
+    /*
+     * Формування payload.
+     *
+     * Важливо: language використовується як назва доріжки
+     * в багатьох Lampa-плагінах.
+     *
+     * Це не гарантує примусового перейменування доріжок
+     * у зовнішніх плеєрах: вони можуть читати назви
+     * безпосередньо з MPD або HLS.
+     */
 
     function buildPayload(entry, format, movie, stream) {
         var title = entry.title;
@@ -924,7 +1299,7 @@
 
         var tracks = entry.tracks.map(function (track) {
             return {
-                name: escape(track.name)
+                language: escape(track.name)
             };
         });
 
@@ -952,10 +1327,38 @@
             lift: {
                 version: VERSION,
                 format: format,
+
                 audio_names: entry.tracks.map(function (track) {
                     return track.name;
                 }),
-                resolution: stream.info || null
+
+                audio_indexes: entry.tracks.map(function (track) {
+                    return track.id;
+                }),
+
+                audio_order: entry.audio_source.order,
+                audio_visible: entry.audio_source.visible,
+
+                hidden_audio_tracks: entry.hidden_tracks.map(function (track) {
+                    return {
+                        id: track.id,
+                        name: track.name,
+                        visible: track.visible,
+                        service: track.service
+                    };
+                }),
+
+                resolution: stream.info
+                    ? {
+                        width: stream.info.width,
+                        height: stream.info.height,
+                        bitrate: stream.info.bitrate
+                    }
+                    : null,
+
+                manifest_audio_tracks: stream.info
+                    ? stream.info.audio_tracks
+                    : []
             }
         };
 
@@ -971,17 +1374,28 @@
             season: entry.season,
             episode: entry.episode,
 
-            // Значення після обробки плагіном.
             tracks: entry.tracks.map(function (track) {
                 return {
                     id: track.id,
+                    order: track.order,
                     name: track.name
                 };
             }),
 
-            audio_names: entry.tracks.map(function (track) {
-                return track.name;
+            hidden_tracks: entry.hidden_tracks.map(function (track) {
+                return {
+                    id: track.id,
+                    name: track.name,
+                    visible: track.visible,
+                    service: track.service
+                };
             }),
+
+            audio_source: {
+                names: entry.audio_source.names,
+                order: entry.audio_source.order,
+                visible: entry.audio_source.visible
+            },
 
             streams: {
                 hls: safeURL(entry.streams.hls),
@@ -999,7 +1413,17 @@
         s.log.selected_stream = {
             format: stream.format,
             url: safeURL(stream.url),
-            resolution: stream.info || null
+            resolution: stream.info
+                ? {
+                    width: stream.info.width,
+                    height: stream.info.height,
+                    bitrate: stream.info.bitrate
+                }
+                : null,
+
+            manifest_audio_tracks: stream.info
+                ? stream.info.audio_tracks
+                : []
         };
 
         s.log.player_payload = {
