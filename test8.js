@@ -533,21 +533,59 @@
         L.Activity.push({url: '', title: 'Lift', component: 'lift', movie: movie,
             search: title, search_one: title, search_two: movie.original_title || movie.original_name || '', page: 1});
     }
-    function injectButton(event) {
-        if (!event || !event.object || !event.object.activity) return;
-        var data = event.data || event.object.activity.data;
-        var movie = data && data.movie;
-        if (!movie) return;
-        var render = event.object.activity.render();
-        if (!render || !render.length || render.find('.view--lift').length) return;
+    function extractMovie(event) {
+        if (!event) return null;
+        if (event.data && event.data.movie) return event.data.movie;
+        if (event.object && event.object.activity && event.object.activity.data && event.object.activity.data.movie) {
+            return event.object.activity.data.movie;
+        }
+        if (event.object && event.object.movie) return event.object.movie;
+        return null;
+    }
+    function appendButtonTo(render, movie) {
+        if (!render || !render.length || render.find('.view--lift').length) return false;
         var button = root.$('<div class="full-start__button selector view--lift"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="currentColor"/></svg><span>Lift</span></div>');
         button.on('hover:enter', function () { open(movie); });
         var sources = render.find('.buttons--container, .full-start__buttons').first();
-        if (sources.length) sources.append(button);
-        else {
-            var anchor = render.find('.view--torrent, .button--play').last();
-            if (anchor.length) anchor.after(button);
+        if (sources.length) {
+            sources.append(button);
+            return true;
         }
+        var anchor = render.find('.view--torrent, .button--play').last();
+        if (anchor.length) {
+            anchor.after(button);
+            return true;
+        }
+        return false;
+    }
+    function injectButton(event) {
+        if (!event || !event.object || !event.object.activity) return;
+        var movie = extractMovie(event);
+        var render = event.object.activity.render();
+        if (!render || !render.length) return;
+        if (!movie) {
+            var active = L.Activity && L.Activity.active && L.Activity.active();
+            movie = active && active.movie;
+        }
+        if (!movie) return;
+        if (appendButtonTo(render, movie)) return;
+
+        var rootEl = render[0];
+        if (!rootEl || !root.MutationObserver || rootEl.__liftObserver) return;
+        var observer = new root.MutationObserver(function () {
+            if (appendButtonTo(render, movie) || render.find('.view--lift').length) {
+                observer.disconnect();
+                delete rootEl.__liftObserver;
+            }
+        });
+        rootEl.__liftObserver = observer;
+        observer.observe(rootEl, {childList: true, subtree: true});
+        setTimeout(function () {
+            if (rootEl.__liftObserver) {
+                observer.disconnect();
+                delete rootEl.__liftObserver;
+            }
+        }, 5000);
     }
     function install() {
         if (installed) return;
