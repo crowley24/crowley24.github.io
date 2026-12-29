@@ -1,17 +1,18 @@
 /*
- * Lift AutoPlay v1.1.0
- * Based on Lift AutoPlay v1.0.0
+ * Lift AutoPlay v1.1.1
  *
- * Changes:
- * - Autoplay disabled: user chooses before playback.
- * - Audio selection menu before playback.
- * - Ukrainian audio priority.
- * - HLS / DASH audio track inspection with physical track order.
- * - Just+ Player audio_index / audio_label / audio_language support.
- * - Audio language fallback when physical index is unknown.
- * - Format and detected quality selection.
+ * Based on Lift AutoPlay v1.1.0
+ *
+ * Fixes:
+ * - Never treats HLS/DASH manifest order as physical audio_index.
+ * - Never sends an unverified audio_index to Just+ Player.
+ * - Audio selection is based on language and track labels.
+ * - Ukrainian audio priority: uk -> uk-UA -> ru -> en.
+ * - Audio choice is resolved independently for each playlist episode.
+ * - No automatic playback before user selection.
+ * - HLS / DASH manifest inspection.
+ * - Format and quality selection.
  * - Per-movie saved audio and format preferences.
- * - Per-episode audio metadata for playlist items.
  * - Movies, TV seasons and episodes.
  * - Subtitles and Lampa history.
  *
@@ -20,7 +21,7 @@
 (function (root) {
     'use strict';
 
-    var VERSION = '1.1.0';
+    var VERSION = '1.1.1';
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
 
@@ -179,7 +180,6 @@
 
             ['hls', 'dash_vp9', 'dash_av1'].forEach(function (key) {
                 var url = mediaURL((item.streams || {})[key]);
-
                 if (url) streams[key] = url;
             });
 
@@ -387,6 +387,25 @@
         });
     }
 
+    function languageCode(value, label) {
+        var lang = String(value || '').trim().toLowerCase();
+
+        if (lang === 'uk' || lang === 'uk-ua' || lang === 'uk_ua') return 'uk';
+        if (lang === 'ua' || lang === 'ua-ua' || lang === 'ua_ua') return 'uk';
+
+        if (lang.indexOf('uk-') === 0 || lang.indexOf('uk_') === 0) return 'uk';
+
+        if (lang === 'ru' || lang.indexOf('ru-') === 0 || lang.indexOf('ru_') === 0) return 'ru';
+        if (lang === 'en' || lang.indexOf('en-') === 0 || lang.indexOf('en_') === 0) return 'en';
+
+        if (isUkrainian(lang + ' ' + String(label || ''))) return 'uk';
+
+        if (/рус|russian/i.test(lang + ' ' + String(label || ''))) return 'ru';
+        if (/english|англ/i.test(lang + ' ' + String(label || ''))) return 'en';
+
+        return lang.split(/[-_]/)[0] || '';
+    }
+
     function isDub(value) {
         var s = String(value || '').toLowerCase();
 
@@ -535,14 +554,12 @@
     }
 
     /*
-     * Manifest audio inspection.
+     * IMPORTANT:
+     * Manifest position is NOT a verified physical media track index.
+     * Therefore index is always null.
      *
-     * index is the order of audio entries in the manifest.
-     * It is not derived from DASH Representation@id.
-     *
-     * Note: HLS EXT-X-MEDIA order and DASH AdaptationSet order are
-     * manifest metadata. The player may still validate the index
-     * against the actual decoded tracks.
+     * The manifest order is retained only as manifestOrder for display
+     * and diagnostics. It must never be sent as audio_index.
      */
     function inspectAudioManifest(text, format) {
         var result = [];
@@ -565,13 +582,15 @@
                 var language = String(attrs.LANGUAGE || '');
 
                 result.push({
-                    index: result.length,
+                    index: null,
+                    manifestOrder: result.length,
                     name: name,
                     label: name,
-                    language: language,
+                    language: languageCode(language, name),
                     group: String(attrs['GROUP-ID'] || ''),
                     default: String(attrs.DEFAULT || '').toUpperCase() === 'YES',
-                    ukrainian: isUkrainian(language + ' ' + name)
+                    ukrainian: languageCode(language, name) === 'uk',
+                    verifiedPhysical: false
                 });
             });
         } else if (root.DOMParser) {
@@ -594,14 +613,18 @@
 
                 if (type !== 'audio' && mime.indexOf('audio/') !== 0) continue;
 
+                var code = languageCode(lang, label);
+
                 result.push({
-                    index: result.length,
+                    index: null,
+                    manifestOrder: result.length,
                     name: label || lang || 'Audio',
                     label: label || lang || 'Audio',
-                    language: lang,
+                    language: code,
                     group: '',
                     default: false,
-                    ukrainian: isUkrainian(lang + ' ' + label)
+                    ukrainian: code === 'uk',
+                    verifiedPhysical: false
                 });
             }
         }
@@ -635,7 +658,8 @@
         isUkrainian: isUkrainian,
         audioScore: audioScore,
         inspectAudioManifest: inspectAudioManifest,
-        qualityRank: qualityRank
+        qualityRank: qualityRank,
+        languageCode: languageCode
     };
 
     if (typeof module === 'object' && module.exports && !root.document) {
@@ -662,7 +686,6 @@
                 : DEFAULT_SETTINGS[key];
         });
 
-        // Autoplay is intentionally disabled in this version.
         result.autoplay = false;
 
         return result;
@@ -847,7 +870,7 @@
             }
 
             if (i >= candidates.length) {
-                return Promise.reject(new Error('Видеосервери Lift недоступні'));
+                return Promise.reject(new Error('Відеосервери Lift недоступні'));
             }
 
             return request(s, candidates[i], false, timeout || 6000)
@@ -885,6 +908,13 @@
                 (movie.name && !movie.title));
     }
 
+    /*
+     * Just+ Player:
+     * - audio_index is deliberately NOT sent.
+     * - audio_label is deliberately NOT sent because a manifest label
+     *   is not guaranteed to be the demuxer's physical track label.
+     * - audio_language and audio_languages are safe language hints.
+     */
     function payload(entry, format, movie, url, audioChoice, playlist) {
         var title = entry.season == null
             ? entry.title
@@ -926,26 +956,26 @@
             }
         };
 
-        if (audioChoice) {
-            if (audioChoice.index !== undefined && audioChoice.index !== null) {
-                result.audio_index = Number(audioChoice.index);
-            }
+        var language = audioChoice && audioChoice.language
+            ? languageCode(audioChoice.language, audioChoice.label || audioChoice.name)
+            : 'uk';
 
-            if (audioChoice.label) {
-                result.audio_label = String(audioChoice.label);
-            }
+        if (!language && audioChoice && audioChoice.ukrainian) {
+            language = 'uk';
+        }
 
-            if (audioChoice.language) {
-                result.audio_language = String(audioChoice.language);
-            }
+        if (language) {
+            result.audio_language = language;
+        }
 
-            if (audioChoice.ukrainian) {
-                result.audio_languages = ['uk', 'uk-UA', 'ru', 'en'];
-            } else if (audioChoice.language) {
-                result.audio_languages = [String(audioChoice.language), 'uk', 'ru', 'en'];
-            } else {
-                result.audio_languages = ['uk', 'uk-UA', 'ru', 'en'];
-            }
+        if (language === 'uk' || (audioChoice && audioChoice.ukrainian)) {
+            result.audio_languages = ['uk', 'uk-UA', 'ru', 'en'];
+        } else if (language === 'ru') {
+            result.audio_languages = ['ru', 'uk', 'uk-UA', 'en'];
+        } else if (language === 'en') {
+            result.audio_languages = ['en', 'uk', 'uk-UA', 'ru'];
+        } else {
+            result.audio_languages = ['uk', 'uk-UA', 'ru', 'en'];
         }
 
         if (playlist) result.playlist = playlist;
@@ -958,12 +988,6 @@
         dash_vp9: 'DASH / VP9',
         dash_av1: 'DASH / AV1'
     };
-
-    var formatOrder = [
-        'dash_vp9',
-        'hls',
-        'dash_av1'
-    ];
 
     function formatScore(format) {
         var settings = getSettings();
@@ -1038,7 +1062,6 @@
         var infoCache = {};
         var candidateCache = {};
         var candidateReady = false;
-        var autoChecked = false;
 
         var cardKey = [
             movie.source || 'tmdb',
@@ -1076,7 +1099,7 @@
                 format: format,
                 last: lastKey,
                 audio: saved.audio || '',
-                audioIndex: saved.audioIndex,
+                audioIndex: null,
                 audioLabel: saved.audioLabel || '',
                 audioLanguage: saved.audioLanguage || '',
                 quality: saved.quality || 0
@@ -1390,7 +1413,7 @@
 
                                 var apiNames = item.entry.audioNames || [];
 
-                                var apiUA = isUkrainian(apiNames.join(' '));
+                                var apiUA = apiNames.some(isUkrainian);
                                 var manifestUA = manifestAudio.some(function (a) {
                                     return a.ukrainian;
                                 });
@@ -1452,10 +1475,10 @@
                 candidates.push(c);
 
                 c.audio.forEach(function (a) {
+                    var language = languageCode(a.language, a.label || a.name);
                     var id = [
-                        a.language,
-                        a.label,
-                        a.index
+                        language,
+                        normalizeTitle(a.label || a.name)
                     ].join('|');
 
                     if (!options.some(function (o) {
@@ -1465,28 +1488,32 @@
                             id: id,
                             name: a.name,
                             label: a.label,
-                            language: a.language,
-                            index: a.index,
-                            ukrainian: a.ukrainian,
+                            language: language,
+                            index: null,
+                            ukrainian: language === 'uk' || a.ukrainian,
                             default: a.default,
                             sourceFormat: c.format,
-                            physical: true
+                            physical: false,
+                            verifiedPhysical: false
                         });
                     }
                 });
             });
 
             if (!options.length && entry.audioNames.length) {
-                entry.audioNames.forEach(function (name, index) {
+                entry.audioNames.forEach(function (name) {
+                    var language = languageCode('', name);
+
                     options.push({
-                        id: 'api|' + index + '|' + name,
+                        id: 'api|' + language + '|' + name,
                         name: name,
                         label: name,
-                        language: isUkrainian(name) ? 'uk' : '',
+                        language: language,
                         index: null,
-                        ukrainian: isUkrainian(name),
+                        ukrainian: language === 'uk' || isUkrainian(name),
                         default: false,
-                        physical: false
+                        physical: false,
+                        verifiedPhysical: false
                     });
                 });
             }
@@ -1500,13 +1527,13 @@
                     index: null,
                     ukrainian: true,
                     default: true,
-                    physical: false
+                    physical: false,
+                    verifiedPhysical: false
                 });
             }
 
             options.sort(function (a, b) {
                 if (a.ukrainian !== b.ukrainian) return a.ukrainian ? -1 : 1;
-
                 if (a.default !== b.default) return a.default ? -1 : 1;
 
                 return String(a.name).localeCompare(String(b.name));
@@ -1519,16 +1546,15 @@
         }
 
         function audioSavedMatch(option) {
-            if (saved.audioIndex !== undefined && saved.audioIndex !== null &&
-                option.index !== undefined && option.index !== null) {
-                return Number(saved.audioIndex) === Number(option.index);
+            if (saved.audioLanguage && option.language) {
+                return saved.audioLanguage === option.language;
             }
+
+            if (saved.audio && option.ukrainian) return true;
 
             if (saved.audioLabel && option.label) {
                 return saved.audioLabel === option.label;
             }
-
-            if (saved.audio && option.ukrainian) return true;
 
             return false;
         }
@@ -1564,13 +1590,13 @@
 
             row(
                 'Виберіть озвучення',
-                'Спочатку виберіть аудіодоріжку, потім формат відео'
+                'Українська мова має найвищий пріоритет'
             );
 
             data.options.forEach(function (option) {
                 var detail = [
                     option.ukrainian ? '🇺🇦 Українська' : option.language || 'Мова не визначена',
-                    option.physical ? 'Доріжка ' + (Number(option.index) + 1) : 'Назва з Lift',
+                    'Вибір за мовою',
                     option.default ? 'За замовчуванням' : '',
                     audioSavedMatch(option) ? 'Збережено' : ''
                 ].filter(Boolean).join(' · ');
@@ -1635,8 +1661,8 @@
                     qualityName(candidate.info),
                     metadataLabel(candidate.info),
                     candidate.audio.length
-                        ? candidate.audio.length + ' аудіодоріжок'
-                        : 'Аудіо за мовним пріоритетом'
+                        ? candidate.audio.length + ' мовних варіантів у маніфесті'
+                        : 'Вибір за мовним пріоритетом'
                 ].filter(Boolean).join(' · ');
 
                 row(
@@ -1651,45 +1677,44 @@
             self.activate();
         }
 
+        /*
+         * Do not copy an index between formats or episodes.
+         * Match only by language. The player resolves the actual track.
+         */
         function resolveAudioForEntry(entry, format, selected) {
+            if (!selected) {
+                return {
+                    language: 'uk',
+                    ukrainian: true,
+                    index: null,
+                    label: ''
+                };
+            }
+
             var candidate = candidateCache[candidateKey(entry, format)];
 
-            if (!candidate) return selected;
-
-            if (selected && selected.index !== null && selected.index !== undefined) {
-                var exact = candidate.audio.filter(function (a) {
-                    return Number(a.index) === Number(selected.index);
+            if (candidate && selected.language) {
+                var matching = candidate.audio.filter(function (a) {
+                    return languageCode(a.language, a.label || a.name) ===
+                        selected.language;
                 })[0];
 
-                if (exact) return exact;
+                if (matching) {
+                    return {
+                        language: selected.language,
+                        ukrainian: selected.language === 'uk',
+                        index: null,
+                        label: ''
+                    };
+                }
             }
 
-            if (selected && selected.language) {
-                var byLanguage = candidate.audio.filter(function (a) {
-                    return String(a.language).toLowerCase() ===
-                        String(selected.language).toLowerCase();
-                })[0];
-
-                if (byLanguage) return byLanguage;
-            }
-
-            if (selected && selected.label) {
-                var byLabel = candidate.audio.filter(function (a) {
-                    return a.label === selected.label;
-                })[0];
-
-                if (byLabel) return byLabel;
-            }
-
-            if (selected && selected.ukrainian) {
-                var ua = candidate.audio.filter(function (a) {
-                    return a.ukrainian;
-                })[0];
-
-                if (ua) return ua;
-            }
-
-            return selected;
+            return {
+                language: selected.language || (selected.ukrainian ? 'uk' : ''),
+                ukrainian: Boolean(selected.ukrainian),
+                index: null,
+                label: ''
+            };
         }
 
         function playSelected(entry, candidate, audioChoice) {
@@ -1698,9 +1723,9 @@
             var selected = audioChoice || {};
 
             saved.audio = selected.ukrainian ? 'uk' : selected.language || '';
-            saved.audioIndex = selected.index;
-            saved.audioLabel = selected.label || '';
-            saved.audioLanguage = selected.language || '';
+            saved.audioIndex = null;
+            saved.audioLabel = '';
+            saved.audioLanguage = selected.language || (selected.ukrainian ? 'uk' : '');
 
             format = candidate.format;
             saved.quality = candidate.quality;
@@ -1814,7 +1839,6 @@
 
                 if (seasons.indexOf(season) < 0) season = seasons[0];
 
-                // Always scan metadata, but never start playback automatically.
                 scanCandidates(s).then(function () {
                     if (!live(s)) return;
 
@@ -1875,6 +1899,10 @@
                             ? itemCandidate.url
                             : e.streams[chosenFormat];
 
+                    /*
+                     * Each episode gets its own language resolution.
+                     * No index from the selected episode is copied.
+                     */
                     var itemAudio = resolveAudioForEntry(
                         e,
                         chosenFormat,
