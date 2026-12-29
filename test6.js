@@ -1,4 +1,4 @@
-/* Lift for Lampa v0.2.4. Standalone script; no remote code or native bridge required. */
+/* Lift for Lampa v0.2.5. Standalone script; no remote code or native bridge required. */
 (function (root) {
     'use strict';
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
@@ -202,42 +202,31 @@
         var bitrate = info.bitrate >= 10000 ? (info.bitrate / 1000000).toFixed(2).replace('.', ',') + ' Мбит/с' : Math.round(info.bitrate / 1000) + ' кбит/с';
         return 'до ' + info.width + '×' + info.height + ' · ' + (info.videoOnly ? 'видео ' : '') + 'до ' + bitrate;
     }
-    function cardImage(movie, keys) {
-        if (!movie || typeof movie !== 'object') return '';
-        for (var i = 0; i < keys.length; i++) {
-            var path = movie[keys[i]];
-            if (typeof path !== 'string' || !path) continue;
-            if (/^https?:\/\//i.test(path)) return path;
-            if (root.Lampa && Lampa.TMDB && typeof Lampa.TMDB.image === 'function') {
-                return Lampa.TMDB.image(path);
-            }
-        }
-        return '';
-    }
-    function ensureLoaderStyles() {
-        if (!root.document || root.document.getElementById('lift-loader-style')) return;
-        var style = root.document.createElement('style');
-        style.id = 'lift-loader-style';
-        style.textContent = [
-            '.lift-splash{position:relative;min-height:14em;border-radius:1em;overflow:hidden;background:#141416;margin:.6em 0;display:flex;align-items:flex-end}',
-            '.lift-splash__bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.32;pointer-events:none}',
-            '.lift-splash__shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(14,14,16,.2) 0%,rgba(14,14,16,.88) 100%);pointer-events:none}',
-            '.lift-splash__content{position:relative;z-index:1;width:100%;padding:1.4em 1.6em;box-sizing:border-box}',
-            '.lift-splash__logo{max-height:4.2em;max-width:65%;object-fit:contain;display:block;margin-bottom:.6em}',
-            '.lift-splash__title{font-size:1.5em;font-weight:700;color:#fff;margin-bottom:.35em}',
-            '.lift-splash__status{font-size:1em;color:rgba(255,255,255,.78);margin-bottom:.85em}',
-            '.lift-splash__bar{width:100%;height:4px;border-radius:999px;background:rgba(255,255,255,.18);overflow:hidden}',
-            '.lift-splash__fill{width:45%;height:100%;border-radius:999px;background:#fff;transform:translateX(-100%);animation:liftSlide 1.35s ease-in-out infinite}',
-            '@keyframes liftSlide{0%{transform:translateX(-100%)}50%{transform:translateX(140%)}100%{transform:translateX(260%)}}'
-        ].join('');
-        root.document.head.appendChild(style);
-    }
     var core = {manifestMetadata: manifestMetadata, metadataLabel: metadataLabel, collectPlaylists: collectPlaylists, matchMovie: matchMovie, domains: domains, entries: entries, searchItems: searchItems, firstValid: firstValid, escape: escape, mediaCandidates: mediaCandidates, markUkrainianVoice: markUkrainianVoice};
     if (typeof module === 'object' && module.exports && !root.document) { module.exports = core; return; }
     if (!root.document || root.lampa_lift_plugin) return;
     root.lampa_lift_plugin = true;
 
     var L, discoveryCache, preferred = '', installed = false;
+    function injectSkeletonStyles() {
+        if (!root.document || !root.document.head || root.document.getElementById('lift-skeleton-style')) return;
+        var style = root.document.createElement('style');
+        style.id = 'lift-skeleton-style';
+        style.textContent = [
+            '.lift-host.lift-loading .activity__loader, .lift-host.lift-loading .loading { opacity: 0; pointer-events: none; }',
+            '.lift-skeleton-list { padding: 8px 0; }',
+            '.lift-skeleton-card { position: relative; overflow: hidden; border-radius: 12px; padding: 18px 22px; margin: 0 0 12px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.06); }',
+            '.lift-skeleton-line { height: 14px; border-radius: 7px; background: rgba(255,255,255,0.09); margin-bottom: 12px; }',
+            '.lift-skeleton-line--title { width: 34%; height: 20px; }',
+            '.lift-skeleton-line--meta { width: 78%; height: 12px; margin-bottom: 14px; opacity: 0.75; }',
+            '.lift-skeleton-bar { height: 3px; width: 100%; border-radius: 2px; background: rgba(255,255,255,0.08); }',
+            '.lift-skeleton-card::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%); background: linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent); animation: liftShimmer 1.35s ease-in-out infinite; will-change: transform; }',
+            '.online.is-probing { opacity: 0.75; border-color: rgba(255,255,255,0.22); }',
+            '@keyframes liftShimmer { 100% { transform: translateX(100%); } }',
+            '@media (prefers-reduced-motion: reduce) { .lift-skeleton-card::after { animation: none; } }'
+        ].join('\n');
+        root.document.head.appendChild(style);
+    }
     function session() {
         var s = {closed: false, pending: []};
         s.abort = function () {
@@ -333,11 +322,10 @@
     }
     var formatLabels = {hls: 'HLS', dash_vp9: 'DASH / VP9', dash_av1: 'DASH / AV1'};
     function Component(object) {
-        ensureLoaderStyles();
         var self = this, movie = object.movie, explorer = new L.Explorer(object);
         var scroll = new L.Scroll({mask: true, over: true}), filter = new L.Filter(object);
         var all = [], matches = [], rows = [], last, job, timer, busy = false, stopped = false, destroyed = false, reload = false;
-        var query = object.search, selectedId, manualSearch = false;
+        var query = object.search, selectedId, manualSearch = false, playingKey = null;
         var infoSession, infoCache = {};
         var cardKey = [movie.source || 'tmdb', movie.original_name || movie.name ? 'tv' : 'movie', movie.id || query].join(':');
         var choices = L.Storage.get('lift_choices_v3', {});
@@ -352,28 +340,34 @@
             while (keys.length > 200) delete choices[keys.shift()];
             L.Storage.set('lift_choices_v3', choices);
         }
-        function showSplash(statusText) {
+        function showSkeleton(count) {
             clear();
-            var title = String((movie && (movie.title || movie.name || movie.original_title || movie.original_name)) || query || 'Lift').trim();
-            var bg = cardImage(movie, ['backdrop_path', 'poster_path']);
-            var logo = cardImage(movie, ['logo_path', 'clearlogo']);
-            var splash = root.$('<div class="lift-splash"><div class="lift-splash__shade"></div><div class="lift-splash__content"><div class="lift-splash__title"></div><div class="lift-splash__status"></div><div class="lift-splash__bar"><div class="lift-splash__fill"></div></div></div></div>');
-            if (bg) splash.prepend(root.$('<img class="lift-splash__bg" alt="" />').attr('src', bg));
-            if (logo) {
-                splash.find('.lift-splash__content').prepend(root.$('<img class="lift-splash__logo" alt="" />').attr('src', logo));
+            var wrap = root.$('<div class="lift-skeleton-list" aria-hidden="true"></div>');
+            for (var i = 0; i < (count || 4); i++) {
+                wrap.append(
+                    '<div class="lift-skeleton-card">' +
+                        '<div class="lift-skeleton-line lift-skeleton-line--title"></div>' +
+                        '<div class="lift-skeleton-line lift-skeleton-line--meta"></div>' +
+                        '<div class="lift-skeleton-bar"></div>' +
+                    '</div>'
+                );
             }
-            splash.find('.lift-splash__title').text(title);
-            splash.find('.lift-splash__status').text(statusText || 'Завантаження Lift…');
-            scroll.append(splash);
+            scroll.append(wrap);
         }
-        function begin(statusText) {
+        function begin(skeletonCount) {
             if (job) job.abort();
             job = session(); busy = true;
+            explorer.render().addClass('lift-host lift-loading');
             self.activity.loader(true);
-            showSplash(statusText);
+            if (skeletonCount) showSkeleton(skeletonCount);
             return job;
         }
-        function finish() { busy = false; self.activity.loader(false); }
+        function finish() {
+            busy = false;
+            playingKey = null;
+            explorer.render().removeClass('lift-loading');
+            self.activity.loader(false);
+        }
         function clear() {
             if (infoSession) infoSession.abort();
             scroll.clear(); rows = []; last = null;
@@ -427,11 +421,15 @@
                 var details = [Number(play.timeline.percent) >= 90 ? 'Просмотрено' : '',
                     entry.season == null ? '' : entry.title, formatLabels[format]];
                 var voices = entry.tracks.map(function (t) { return markUkrainianVoice(t.name); }).filter(Boolean).join(' / ');
-                function detail(info) { return details.concat([metadataLabel(info), voices]).filter(Boolean).join(' · '); }
                 var key = renderingFormat + ':' + entry.streams[renderingFormat];
                 var cached = Object.prototype.hasOwnProperty.call(infoCache, key);
+                function detail(info) {
+                    var meta = info ? metadataLabel(info) : (cached ? '' : 'анализ потока…');
+                    return details.concat([meta, voices]).filter(Boolean).join(' · ');
+                }
+                var entryKey = entry.key || entry.season + ':' + entry.episode;
                 var node = row(entry.season == null ? entry.title : 'Серия ' + entry.label, detail(cached ? infoCache[key] : null),
-                    function () { self.play(entry); }, entry.key || entry.season + ':' + entry.episode);
+                    function () { self.play(entry, node); }, entryKey);
                 if (L.Timeline.render) node.append(L.Timeline.render(play.timeline));
                 if (!cached) tasks.push(function () {
                     return readManifest(s, entry, renderingFormat, 4000).then(function (manifest) {
@@ -439,7 +437,11 @@
                         var info = manifestMetadata(manifest.text, renderingFormat);
                         infoCache[key] = info;
                         node.find('.online__quality').text(detail(info));
-                    }).catch(function () { /* Metadata is optional; playback stays available. */ });
+                    }).catch(function () {
+                        if (!valid()) return;
+                        infoCache[key] = null;
+                        node.find('.online__quality').text(detail(null));
+                    });
                 });
             });
             function pump() {
@@ -463,8 +465,8 @@
         this.search = function (value) {
             if (typeof value === 'string' && value.trim()) { query = value.trim(); manualSearch = true; }
             all = []; selectedId = null; lastKey = null; save();
-            clear(); filter.set('sort', []); filter.set('filter', []);
-            var s = begin('Пошук у каталозі Lift…');
+            filter.set('sort', []); filter.set('filter', []);
+            var s = begin(5);
             function find(title) { return api(s, '/search?q=' + encodeURIComponent(title), searchItems); }
             find(query).then(function (items) {
                 if (!live(s)) return [];
@@ -487,17 +489,20 @@
             }).catch(function (err) { error(s, err); });
         };
         this.load = function () {
-            clear(); var s = begin('Збір плейлистів та аудіодоріжок…');
+            var s = begin(3);
             api(s, '/playlist?id=' + encodeURIComponent(selectedId), entries, true).then(function (items) {
                 if (!live(s)) return;
                 finish(); all = items; drawEntries();
             }).catch(function (err) { error(s, err, self.load); });
         };
-        this.play = function (entry) {
-            if (busy || !current()) return;
+        this.play = function (entry, node) {
+            var entryKey = entry.key || entry.season + ':' + entry.episode;
+            if (busy || playingKey === entryKey || !current()) return;
             if (infoSession) infoSession.abort();
-            lastKey = entry.key || entry.season + ':' + entry.episode; save();
-            var s = begin('Перевірка відеосерверів…'), chosenFormat = format;
+            lastKey = entryKey; save();
+            var s = begin(0), chosenFormat = format;
+            playingKey = entryKey;
+            if (node) node.addClass('is-probing').find('.online__quality').text('Проверка потока…');
             probe(s, entry, chosenFormat).then(function (url) {
                 if (!live(s)) return;
                 finish();
@@ -514,6 +519,8 @@
             });
         };
         this.create = function () {
+            injectSkeletonStyles();
+            explorer.render().addClass('lift-host');
             scroll.body().addClass('torrent-list');
             explorer.appendHead(filter.render()); explorer.appendFiles(scroll.render());
             scroll.minus(explorer.render().find('.explorer__files-head'));
@@ -563,7 +570,8 @@
         this.back = function () { self.stop(); L.Activity.backward(); };
         this.pause = function () { self.stop(); };
         this.stop = function () {
-            stopped = true; reload = reload || busy; busy = false;
+            stopped = true; reload = reload || busy; busy = false; playingKey = null;
+            explorer.render().removeClass('lift-loading');
             clearTimeout(timer);
             if (job) job.abort();
             if (infoSession) infoSession.abort();
@@ -582,6 +590,7 @@
     function install() {
         if (installed) return;
         installed = true;
+        injectSkeletonStyles();
         L.Component.add('lift', Component);
         L.Listener.follow('full', function (event) {
             if (event.type !== 'complite' || !event.data || !event.data.movie) return;
@@ -593,7 +602,7 @@
             if (sources.length) sources.append(button);
             else render.find('.view--torrent').first().after(button);
         });
-        root.LampaLift = {version: '0.2.4', open: open};
+        root.LampaLift = {version: '0.2.5', open: open};
     }
     var tries = 0;
     function boot() {
