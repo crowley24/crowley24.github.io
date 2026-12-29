@@ -1,4 +1,4 @@
-/* Lift for Lampa v0.2.7 (UA first + gold highlight + fast launch menu, local Lampa history only). Standalone script; no remote code or native bridge required. */
+/* Lift for Lampa v0.2.8 (UA first + gold highlight + fast launch menu, local Lampa history only). Standalone script; no remote code or native bridge required. */
 (function (root) {
     'use strict';
 
@@ -239,15 +239,18 @@
         var style = root.document.createElement('style');
         style.id = 'lift-ua-gold-style';
         style.textContent = [
-            '.lift-ua-gold { color: #f5c542 !important; font-weight: 600; }',
-            '.lift-ua-gold-row .selectbox-item__title, .lift-ua-gold-row .selector__title { color: #f5c542 !important; }',
-            '.lift-ua-gold-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; font-size: 11px; line-height: 1.3; color: #1b1400; background: #f5c542; font-weight: 700; vertical-align: middle; }'
+            '.lift-ua-gold, .lift-ua-gold * { color: #f5c542 !important; }',
+            '.lift-ua-gold { font-weight: 600; }',
+            '.selectbox__body .selectbox-item.lift-ua-gold-row, .selectbox__body .selectbox-item.lift-ua-gold-row .selectbox-item__title, .selectbox-item.lift-ua-gold-row .selector__title { color: #f5c542 !important; }',
+            '.selectbox-item.lift-ua-gold-row { border-left: 3px solid #f5c542; }'
         ].join('\n');
         (root.document.head || root.document.documentElement).appendChild(style);
     }
 
     function isUkrainianTrack(name) {
-        return /(?:^|[\s(/[\-_])(ua|ukr|uk|укр|україн\w*)(?:$|[\s)/\]\-_,:])|🇺🇦/i.test(String(name || ''));
+        var s = String(name || '');
+        if (/(?:^|[\s(/[\-_])(ua|ukr|uk|укр|україн\w*)(?:$|[\s)/\]\-_,:])|🇺🇦/i.test(s)) return true;
+        return /(?:^|[\s(/[\-_])(1\+1|2\+2|ictv|icтв|стб|новий|теті|tet|к1|к2|інтер|цоя|так\s*треба)(?:$|[\s)/\]\-_,:])/i.test(s);
     }
 
     function orderedTracks(tracks) {
@@ -421,6 +424,33 @@
         };
     }
 
+    function highlightSelectGold(goldTitles) {
+        if (!goldTitles || !goldTitles.length) return;
+        var targets = goldTitles.map(function (t) { return normalizeTitle(t); });
+        var attempts = 0;
+        function apply() {
+            attempts++;
+            var matchedAny = false;
+            try {
+                var nodes = root.$('.selectbox__body .selectbox-item, .selectbox-item');
+                nodes.each(function () {
+                    var el = root.$(this);
+                    var text = normalizeTitle(el.find('.selectbox-item__title, .selector__title').text() || el.text());
+                    if (!text) return;
+                    for (var i = 0; i < targets.length; i++) {
+                        if (text.indexOf(targets[i]) >= 0) {
+                            el.addClass('lift-ua-gold-row');
+                            matchedAny = true;
+                            break;
+                        }
+                    }
+                });
+            } catch (_) {}
+            if (!matchedAny && attempts < 8) setTimeout(apply, 40);
+        }
+        setTimeout(apply, 15);
+    }
+
     function Component(object) {
         var self = this, movie = object.movie, explorer = new L.Explorer(object);
         var scroll = new L.Scroll({ mask: true, over: true }), filter = new L.Filter(object);
@@ -532,27 +562,28 @@
                 if (tracksSorted[i].ua) { firstUa = tracksSorted[i]; break; }
             }
 
+            var goldTitles = [];
             var menuItems = [
                 {
                     title: 'Авто: UA + найкраща якість',
                     subtitle: firstUa ? '🇺🇦 ' + firstUa.name : (tracksSorted[0] ? tracksSorted[0].name : 'Перший потік'),
-                    auto: true,
-                    selected: true,
-                    gold: Boolean(firstUa)
+                    auto: true
                 }
             ];
+            if (firstUa) goldTitles.push('Авто: UA + найкраща якість');
 
             if (tracksSorted.length) {
                 tracksSorted.forEach(function (tr) {
                     available.forEach(function (fmt) {
                         var cacheKey = fmt + ':' + entry.streams[fmt];
                         var qLabel = metadataLabel(infoCache[cacheKey]);
+                        var title = (tr.ua ? '🇺🇦 ' : '') + tr.name + ' · ' + (formatLabels[fmt] || fmt);
+                        if (tr.ua) goldTitles.push(title);
                         menuItems.push({
-                            title: (tr.ua ? '🇺🇦 ' : '') + tr.name + ' · ' + (formatLabels[fmt] || fmt),
+                            title: title,
                             subtitle: qLabel || 'Вибір маніфесту під час запуску',
                             format: fmt,
-                            trackIndex: tr.index,
-                            gold: tr.ua
+                            trackIndex: tr.index
                         });
                     });
                 });
@@ -563,8 +594,7 @@
                         title: formatLabels[fmt] || fmt,
                         subtitle: metadataLabel(infoCache[cacheKey]),
                         format: fmt,
-                        trackIndex: -1,
-                        gold: false
+                        trackIndex: -1
                     });
                 });
             }
@@ -593,16 +623,7 @@
                 }
             });
 
-            // Підсвічуємо українські пункти золотим у відкритому Select-списку (якщо DOM доступний)
-            setTimeout(function () {
-                try {
-                    var list = root.$('.selectbox__items .selectbox-item, .selectbox-item');
-                    list.each(function (idx) {
-                        var item = menuItems[idx];
-                        if (item && item.gold) root.$(this).addClass('lift-ua-gold-row');
-                    });
-                } catch (_) {}
-            }, 30);
+            highlightSelectGold(goldTitles);
         }
 
         function updateFilters() {
@@ -857,7 +878,7 @@
             if (L.Manifest) {
                 L.Manifest.plugins = {
                     type: 'video',
-                    version: '0.2.7',
+                    version: '0.2.8',
                     name: 'Lift Lite',
                     description: 'Перегляд через Lift',
                     onContextMenu: function () { return { name: 'Lift', description: 'lift' }; },
@@ -866,7 +887,7 @@
             }
         } catch (_) {}
 
-        root.LampaLift = { version: '0.2.7', open: open };
+        root.LampaLift = { version: '0.2.8', open: open };
     }
 
     var tries = 0;
