@@ -1,10 +1,10 @@
-/* Lift for Lampa v0.3.0 (External player mode: VP9/4K first, full tracks, minimal menu). Standalone script. */
+/* Lift for Lampa v0.3.1 (External player mode: VP9/4K first, indexed tracks, minimal menu). Standalone script. */
 (function (root) {
     'use strict';
 
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
-    var VERSION = '0.3.0';
+    var VERSION = '0.3.1';
 
     function unique(items) {
         return items.filter(function (x, i) { return items.indexOf(x) === i; });
@@ -487,7 +487,7 @@
             var items = available.map(function (fmt, idx) {
                 return {
                     title: (idx === 0 ? '▶ ' : '') + (FORMAT_NAMES[fmt] || fmt),
-                    subtitle: uaName ? 'UA: ' + uaName : 'Усі доріжки в плеєрі',
+                    subtitle: uaName ? 'UA: [#' + uaIdx + '] ' + uaName : 'Усі доріжки в плеєрі',
                     fmt: fmt,
                     selected: idx === 0
                 };
@@ -536,7 +536,12 @@
                 var play = payload(entry, primaryFmt, movie);
                 var pct = Number(play.timeline.percent || 0);
                 var status = pct >= 90 ? 'Просмотрено' : (list.length > 1 && key === nextKey && pct > 0 ? 'Далі' : '');
-                var voices = entry.tracks.map(function (t) { return t.name; }).join(' / ');
+
+                var voices = entry.tracks.map(function (t, idx) {
+                    var isUa = ukrainianScore(t.name) >= 0;
+                    return (isUa ? '★ ' : '') + '[#' + idx + '] ' + t.name;
+                }).join(' / ');
+
                 var details = [status, FORMAT_NAMES[primaryFmt] || primaryFmt, voices].filter(Boolean).join(' · ');
                 var node = row(
                     entry.season == null ? entry.title : 'Серія ' + entry.label,
