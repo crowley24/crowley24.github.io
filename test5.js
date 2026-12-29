@@ -1,25 +1,26 @@
-
 /*
- * Lift AutoPlay v1.0
- * Based on Lift for Lampa v0.2.4
+ * Lift AutoPlay v1.1.0
+ * Based on Lift AutoPlay v1.0.0
  *
- * Features:
- * - Ukrainian audio priority
- * - Automatic quality selection
- * - HLS / DASH manifest inspection
- * - Per-movie saved preferences
- * - Manual stream and format selection
- * - Discovery cache and preferred server
- * - TV / mobile Lampa interface
- * - Movies, TV seasons and episodes
- * - Subtitles and Lampa history
+ * Changes:
+ * - Autoplay disabled: user chooses before playback.
+ * - Audio selection menu before playback.
+ * - Ukrainian audio priority.
+ * - HLS / DASH audio track inspection with physical track order.
+ * - Just+ Player audio_index / audio_label / audio_language support.
+ * - Audio language fallback when physical index is unknown.
+ * - Format and detected quality selection.
+ * - Per-movie saved audio and format preferences.
+ * - Per-episode audio metadata for playlist items.
+ * - Movies, TV seasons and episodes.
+ * - Subtitles and Lampa history.
  *
  * Standalone script. No remote code or native bridge.
  */
 (function (root) {
     'use strict';
 
-    var VERSION = '1.0.0';
+    var VERSION = '1.1.0';
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
 
@@ -28,7 +29,7 @@
     var DOMAINS_KEY = 'lift_domains_v1';
 
     var DEFAULT_SETTINGS = {
-        autoplay: true,
+        autoplay: false,
         ukrainianFirst: true,
         rememberAudio: true,
         rememberQuality: true,
@@ -357,46 +358,18 @@
         });
     }
 
-    /*
-     * Audio language recognition.
-     * Ukrainian subtitles are not treated as Ukrainian audio.
-     */
     var UA_WORDS = [
-        'ukrainian',
-        'ukrain',
-        'україн',
-        'украин',
-        'укр',
-        'ua dub',
-        'ua-dub',
-        'ua audio',
-        'ukr',
-        'ukr dub',
-        'ukr-dub',
-        'ukr audio',
-        'uk-UA',
-        'uk_UA'
+        'ukrainian', 'ukrain', 'україн', 'украин', 'укр',
+        'ua dub', 'ua-dub', 'ua audio', 'ukr', 'ukr dub',
+        'ukr-dub', 'ukr audio', 'uk-UA', 'uk_UA'
     ];
 
     var UA_STUDIOS = [
-        'так треба продакшн',
-        'так треба',
-        'treba production',
-        'postmodern',
-        'постмодерн',
-        'студія кінот',
-        'студия кинот',
-        'megogo',
-        'мегого',
-        'sweet.tv',
-        'sweet tv',
-        '1+1',
-        'плюсплюс',
-        'плюс плюс',
-        'ua team',
-        'uakino',
-        'kinoukr',
-        'hdrezka studio ua'
+        'так треба продакшн', 'так треба', 'treba production',
+        'postmodern', 'постмодерн', 'студія кінот', 'студия кинот',
+        'megogo', 'мегого', 'sweet.tv', 'sweet tv', '1+1',
+        'плюсплюс', 'плюс плюс', 'ua team', 'uakino',
+        'kinoukr', 'hdrezka studio ua'
     ];
 
     function isUkrainian(value) {
@@ -453,9 +426,7 @@
 
         var ua = names.filter(isUkrainian);
 
-        if (ua.length) {
-            return '🇺🇦 ' + ua.join(', ');
-        }
+        if (ua.length) return '🇺🇦 ' + ua.join(', ');
 
         return names.join(' / ');
     }
@@ -526,9 +497,7 @@
 
                 var size = /^(\d+)x(\d+)$/i.exec(attrs.RESOLUTION || '');
 
-                if (size) {
-                    add(size[1], size[2], attrs.BANDWIDTH);
-                }
+                if (size) add(size[1], size[2], attrs.BANDWIDTH);
             });
         } else if (root.DOMParser) {
             var doc = new root.DOMParser().parseFromString(text, 'application/xml');
@@ -566,9 +535,14 @@
     }
 
     /*
-     * Inspect manifest audio metadata.
-     * The function identifies language information but does not invent
-     * a physical audio index when the manifest does not provide one.
+     * Manifest audio inspection.
+     *
+     * index is the order of audio entries in the manifest.
+     * It is not derived from DASH Representation@id.
+     *
+     * Note: HLS EXT-X-MEDIA order and DASH AdaptationSet order are
+     * manifest metadata. The player may still validate the index
+     * against the actual decoded tracks.
      */
     function inspectAudioManifest(text, format) {
         var result = [];
@@ -587,14 +561,17 @@
 
                 if (String(attrs.TYPE || '').toUpperCase() !== 'AUDIO') return;
 
+                var name = String(attrs.NAME || attrs.LANGUAGE || 'Audio');
+                var language = String(attrs.LANGUAGE || '');
+
                 result.push({
-                    name: String(attrs.NAME || attrs.LANGUAGE || 'Audio'),
-                    language: String(attrs.LANGUAGE || ''),
+                    index: result.length,
+                    name: name,
+                    label: name,
+                    language: language,
                     group: String(attrs['GROUP-ID'] || ''),
                     default: String(attrs.DEFAULT || '').toUpperCase() === 'YES',
-                    ukrainian: isUkrainian(
-                        String(attrs.LANGUAGE || '') + ' ' + String(attrs.NAME || '')
-                    )
+                    ukrainian: isUkrainian(language + ' ' + name)
                 });
             });
         } else if (root.DOMParser) {
@@ -613,14 +590,14 @@
 
                 var labels = set.getElementsByTagNameNS('*', 'Label');
 
-                if (labels.length) {
-                    label = labels[0].textContent || '';
-                }
+                if (labels.length) label = labels[0].textContent || '';
 
                 if (type !== 'audio' && mime.indexOf('audio/') !== 0) continue;
 
                 result.push({
+                    index: result.length,
                     name: label || lang || 'Audio',
+                    label: label || lang || 'Audio',
                     language: lang,
                     group: '',
                     default: false,
@@ -640,7 +617,7 @@
             : Math.round(info.bitrate / 1000) + ' кбит/с';
 
         return 'до ' + info.width + '×' + info.height +
-            ' · ' + (info.videoOnly ? 'видео ' : '') +
+            ' · ' + (info.videoOnly ? 'відео ' : '') +
             'до ' + bitrate;
     }
 
@@ -685,10 +662,15 @@
                 : DEFAULT_SETTINGS[key];
         });
 
+        // Autoplay is intentionally disabled in this version.
+        result.autoplay = false;
+
         return result;
     }
 
     function saveSettings(settings) {
+        settings = settings || {};
+        settings.autoplay = false;
         L.Storage.set(SETTINGS_KEY, settings);
     }
 
@@ -865,7 +847,7 @@
             }
 
             if (i >= candidates.length) {
-                return Promise.reject(new Error('Видеосерверы Lift недоступны'));
+                return Promise.reject(new Error('Видеосервери Lift недоступні'));
             }
 
             return request(s, candidates[i], false, timeout || 6000)
@@ -897,7 +879,13 @@
         });
     }
 
-    function payload(entry, format, movie, url) {
+    function isTV(movie) {
+        return movie.media_type === 'tv' ||
+            Boolean(movie.first_air_date || movie.original_name ||
+                (movie.name && !movie.title));
+    }
+
+    function payload(entry, format, movie, url, audioChoice, playlist) {
         var title = entry.season == null
             ? entry.title
             : entry.title + ' / S' + entry.season + ' E' + entry.label;
@@ -905,13 +893,13 @@
         var hash = L.Utils.hash([
             'lift',
             movie.source || 'tmdb',
-            movie.original_name || movie.name ? 'tv' : 'movie',
+            isTV(movie) ? 'tv' : 'movie',
             movie.id || entry.key,
             entry.season,
             entry.episode
         ].join(':'));
 
-        return {
+        var result = {
             url: url || entry.streams[format],
             title: escape(title),
             card: movie,
@@ -937,6 +925,32 @@
                 })
             }
         };
+
+        if (audioChoice) {
+            if (audioChoice.index !== undefined && audioChoice.index !== null) {
+                result.audio_index = Number(audioChoice.index);
+            }
+
+            if (audioChoice.label) {
+                result.audio_label = String(audioChoice.label);
+            }
+
+            if (audioChoice.language) {
+                result.audio_language = String(audioChoice.language);
+            }
+
+            if (audioChoice.ukrainian) {
+                result.audio_languages = ['uk', 'uk-UA', 'ru', 'en'];
+            } else if (audioChoice.language) {
+                result.audio_languages = [String(audioChoice.language), 'uk', 'ru', 'en'];
+            } else {
+                result.audio_languages = ['uk', 'uk-UA', 'ru', 'en'];
+            }
+        }
+
+        if (playlist) result.playlist = playlist;
+
+        return result;
     }
 
     var formatLabels = {
@@ -989,6 +1003,10 @@
         return b.bitrate - a.bitrate;
     }
 
+    function candidateKey(entry, format) {
+        return String(entry.key || entry.season + ':' + entry.episode) + '|' + format;
+    }
+
     function Component(object) {
         var self = this;
         var movie = object.movie;
@@ -1018,12 +1036,13 @@
 
         var infoSession;
         var infoCache = {};
-        var autoCandidate = null;
+        var candidateCache = {};
+        var candidateReady = false;
         var autoChecked = false;
 
         var cardKey = [
             movie.source || 'tmdb',
-            movie.original_name || movie.name ? 'tv' : 'movie',
+            isTV(movie) ? 'tv' : 'movie',
             movie.id || query
         ].join(':');
 
@@ -1057,6 +1076,9 @@
                 format: format,
                 last: lastKey,
                 audio: saved.audio || '',
+                audioIndex: saved.audioIndex,
+                audioLabel: saved.audioLabel || '',
+                audioLanguage: saved.audioLanguage || '',
                 quality: saved.quality || 0
             };
 
@@ -1106,9 +1128,7 @@
             node.find('.online__title').text(title);
             node.find('.online__quality').text(detail || '');
 
-            if (key != null) {
-                node.attr('data-lift-entry', key);
-            }
+            if (key != null) node.attr('data-lift-entry', key);
 
             node.on('hover:enter', action);
 
@@ -1138,7 +1158,7 @@
 
             row(
                 text,
-                'Нажмите, чтобы повторить поиск',
+                'Натисніть, щоб повторити пошук',
                 retry || self.search
             );
 
@@ -1151,7 +1171,7 @@
             finish();
 
             message(
-                err.message || 'Не удалось загрузить Lift',
+                err.message || 'Не вдалося завантажити Lift',
                 retry
             );
         }
@@ -1161,9 +1181,7 @@
                 return e.season;
             }));
 
-            if (seasons.indexOf(season) < 0) {
-                season = seasons[0];
-            }
+            if (seasons.indexOf(season) < 0) season = seasons[0];
 
             var available = unique([].concat.apply(
                 [],
@@ -1217,29 +1235,21 @@
             clear();
             updateFilters();
 
-            var s = infoSession = session();
-            var tasks = [];
-            var renderingFormat = format;
-            var running = 0;
-
-            function valid() {
-                return !s.closed &&
-                    infoSession === s &&
-                    current();
-            }
-
             all.filter(function (e) {
                 return e.season === season && e.streams[format];
             }).forEach(function (entry) {
                 var play = payload(entry, format, movie);
 
                 var details = [
-                    Number(play.timeline.percent) >= 90 ? 'Просмотрено' : '',
+                    Number(play.timeline.percent) >= 90 ? 'Переглянуто' : '',
                     entry.season == null ? '' : entry.title,
                     formatLabels[format]
                 ];
 
                 var voices = audioDescription(entry);
+
+                var key = candidateKey(entry, format);
+                var candidate = candidateCache[key];
 
                 function detail(info) {
                     return details.concat([
@@ -1247,8 +1257,6 @@
                         voices
                     ]).filter(Boolean).join(' · ');
                 }
-
-                var key = renderingFormat + ':' + entry.streams[renderingFormat];
 
                 var cached = Object.prototype.hasOwnProperty.call(
                     infoCache,
@@ -1258,10 +1266,10 @@
                 var node = row(
                     entry.season == null
                         ? entry.title
-                        : 'Серия ' + entry.label,
-                    detail(cached ? infoCache[key] : null),
+                        : 'Серія ' + entry.label,
+                    detail(cached ? infoCache[key] : candidate ? candidate.info : null),
                     function () {
-                        self.play(entry);
+                        chooseAudio(entry);
                     },
                     entry.key || entry.season + ':' + entry.episode
                 );
@@ -1270,49 +1278,25 @@
                     node.append(L.Timeline.render(play.timeline));
                 }
 
-                if (!cached) {
-                    tasks.push(function () {
-                        return readManifest(
-                            s,
-                            entry,
-                            renderingFormat,
-                            4000
-                        ).then(function (manifest) {
-                            if (!valid()) return;
+                if (!cached && !candidate) {
+                    readManifest(
+                        infoSession || (infoSession = session()),
+                        entry,
+                        format,
+                        4000
+                    ).then(function (manifest) {
+                        if (destroyed) return;
 
-                            var info = manifestMetadata(
-                                manifest.text,
-                                renderingFormat
-                            );
+                        var info = manifestMetadata(manifest.text, format);
+                        infoCache[key] = info;
 
-                            infoCache[key] = info;
-
-                            node.find('.online__quality').text(
-                                detail(info)
-                            );
-                        }).catch(function () {
-                            // Metadata is optional.
-                        });
-                    });
+                        node.find('.online__quality').text(detail(info));
+                    }).catch(function () {});
                 }
             });
 
-            function pump() {
-                if (!valid()) return;
-
-                while (running < 2 && tasks.length) {
-                    running++;
-
-                    tasks.shift()().then(function () {
-                        running--;
-                        pump();
-                    });
-                }
-            }
-
             save();
             self.activate();
-            pump();
         }
 
         function drawMatches() {
@@ -1367,13 +1351,21 @@
                         return compareCandidate(a, b, settings);
                     });
 
+                    candidateCache = {};
+
+                    results.forEach(function (candidate) {
+                        candidateCache[candidateKey(
+                            candidate.entry,
+                            candidate.format
+                        )] = candidate;
+                    });
+
+                    candidateReady = true;
                     resolve(results);
                 }
 
                 function next() {
-                    if (s.closed) {
-                        return finishScan();
-                    }
+                    if (s.closed) return finishScan();
 
                     while (running < 3 && index < list.length) {
                         (function (item) {
@@ -1412,12 +1404,13 @@
 
                                 var quality = qualityRank(info);
 
-                                results.push({
+                                var candidate = {
                                     entry: item.entry,
                                     format: item.format,
                                     url: manifest.url,
                                     info: info,
                                     audio: manifestAudio,
+                                    apiNames: apiNames,
                                     ua: ua,
                                     dub: dub,
                                     quality: quality,
@@ -1426,7 +1419,10 @@
                                     savedQuality:
                                         saved.quality &&
                                         saved.quality === quality ? 1 : 0
-                                });
+                                };
+
+                                results.push(candidate);
+                                infoCache[candidateKey(item.entry, item.format)] = info;
                             }).catch(function () {
                                 // Skip unavailable manifest.
                             }).then(function () {
@@ -1444,7 +1440,102 @@
             });
         }
 
-        function showManualOptions() {
+        function makeAudioOptions(entry) {
+            var options = [];
+            var candidates = [];
+
+            Object.keys(candidateCache).forEach(function (key) {
+                var c = candidateCache[key];
+
+                if (c.entry !== entry) return;
+
+                candidates.push(c);
+
+                c.audio.forEach(function (a) {
+                    var id = [
+                        a.language,
+                        a.label,
+                        a.index
+                    ].join('|');
+
+                    if (!options.some(function (o) {
+                        return o.id === id;
+                    })) {
+                        options.push({
+                            id: id,
+                            name: a.name,
+                            label: a.label,
+                            language: a.language,
+                            index: a.index,
+                            ukrainian: a.ukrainian,
+                            default: a.default,
+                            sourceFormat: c.format,
+                            physical: true
+                        });
+                    }
+                });
+            });
+
+            if (!options.length && entry.audioNames.length) {
+                entry.audioNames.forEach(function (name, index) {
+                    options.push({
+                        id: 'api|' + index + '|' + name,
+                        name: name,
+                        label: name,
+                        language: isUkrainian(name) ? 'uk' : '',
+                        index: null,
+                        ukrainian: isUkrainian(name),
+                        default: false,
+                        physical: false
+                    });
+                });
+            }
+
+            if (!options.length) {
+                options.push({
+                    id: 'auto',
+                    name: 'Автоматичний вибір',
+                    label: '',
+                    language: 'uk',
+                    index: null,
+                    ukrainian: true,
+                    default: true,
+                    physical: false
+                });
+            }
+
+            options.sort(function (a, b) {
+                if (a.ukrainian !== b.ukrainian) return a.ukrainian ? -1 : 1;
+
+                if (a.default !== b.default) return a.default ? -1 : 1;
+
+                return String(a.name).localeCompare(String(b.name));
+            });
+
+            return {
+                options: options,
+                candidates: candidates
+            };
+        }
+
+        function audioSavedMatch(option) {
+            if (saved.audioIndex !== undefined && saved.audioIndex !== null &&
+                option.index !== undefined && option.index !== null) {
+                return Number(saved.audioIndex) === Number(option.index);
+            }
+
+            if (saved.audioLabel && option.label) {
+                return saved.audioLabel === option.label;
+            }
+
+            if (saved.audio && option.ukrainian) return true;
+
+            return false;
+        }
+
+        function chooseAudio(entry) {
+            if (busy || !current()) return;
+
             clear();
 
             filter.set('sort', []);
@@ -1452,40 +1543,173 @@
 
             row(
                 '← Назад до списку',
-                'Повернутися до доступних варіантів',
+                'Повернутися до фільмів і серій',
                 drawEntries
             );
 
-            all.filter(function (entry) {
-                return entry.season === season;
-            }).forEach(function (entry) {
-                Object.keys(entry.streams).forEach(function (f) {
-                    var title = entry.season == null
-                        ? entry.title
-                        : 'Серія ' + entry.label;
+            if (!candidateReady) {
+                row(
+                    'Аналіз аудіодоріжок…',
+                    'Зачекайте, поки завершиться перевірка маніфестів',
+                    function () {
+                        chooseAudio(entry);
+                    }
+                );
 
-                    var detail = [
-                        formatLabels[f],
-                        audioDescription(entry),
-                        entry.subtitles.length
-                            ? 'Субтитри: ' + entry.subtitles.length
-                            : ''
-                    ].filter(Boolean).join(' · ');
+                self.activate();
+                return;
+            }
 
-                    row(
-                        title,
-                        detail,
-                        function () {
-                            format = f;
-                            saved.audio = '';
-                            save();
-                            self.play(entry);
-                        }
-                    );
-                });
+            var data = makeAudioOptions(entry);
+
+            row(
+                'Виберіть озвучення',
+                'Спочатку виберіть аудіодоріжку, потім формат відео'
+            );
+
+            data.options.forEach(function (option) {
+                var detail = [
+                    option.ukrainian ? '🇺🇦 Українська' : option.language || 'Мова не визначена',
+                    option.physical ? 'Доріжка ' + (Number(option.index) + 1) : 'Назва з Lift',
+                    option.default ? 'За замовчуванням' : '',
+                    audioSavedMatch(option) ? 'Збережено' : ''
+                ].filter(Boolean).join(' · ');
+
+                row(
+                    (option.ukrainian ? '🇺🇦 ' : '') + option.name,
+                    detail,
+                    function () {
+                        chooseFormat(entry, option);
+                    }
+                );
             });
 
             self.activate();
+        }
+
+        function chooseFormat(entry, audioChoice) {
+            clear();
+
+            filter.set('sort', []);
+            filter.set('filter', []);
+
+            row(
+                '← Назад до озвучення',
+                'Змінити вибрану аудіодоріжку',
+                function () {
+                    chooseAudio(entry);
+                }
+            );
+
+            row(
+                'Виберіть якість і формат',
+                'Якість визначена з маніфесту відео'
+            );
+
+            var candidates = [];
+
+            Object.keys(candidateCache).forEach(function (key) {
+                var c = candidateCache[key];
+
+                if (c.entry === entry) candidates.push(c);
+            });
+
+            candidates.sort(function (a, b) {
+                return compareCandidate(a, b, settings);
+            });
+
+            if (!candidates.length) {
+                row(
+                    'Маніфест не знайдено',
+                    'Спробуйте повернутися до списку',
+                    drawEntries
+                );
+
+                self.activate();
+                return;
+            }
+
+            candidates.forEach(function (candidate) {
+                var details = [
+                    formatLabels[candidate.format],
+                    qualityName(candidate.info),
+                    metadataLabel(candidate.info),
+                    candidate.audio.length
+                        ? candidate.audio.length + ' аудіодоріжок'
+                        : 'Аудіо за мовним пріоритетом'
+                ].filter(Boolean).join(' · ');
+
+                row(
+                    formatLabels[candidate.format] + ' · ' + qualityName(candidate.info),
+                    details,
+                    function () {
+                        playSelected(entry, candidate, audioChoice);
+                    }
+                );
+            });
+
+            self.activate();
+        }
+
+        function resolveAudioForEntry(entry, format, selected) {
+            var candidate = candidateCache[candidateKey(entry, format)];
+
+            if (!candidate) return selected;
+
+            if (selected && selected.index !== null && selected.index !== undefined) {
+                var exact = candidate.audio.filter(function (a) {
+                    return Number(a.index) === Number(selected.index);
+                })[0];
+
+                if (exact) return exact;
+            }
+
+            if (selected && selected.language) {
+                var byLanguage = candidate.audio.filter(function (a) {
+                    return String(a.language).toLowerCase() ===
+                        String(selected.language).toLowerCase();
+                })[0];
+
+                if (byLanguage) return byLanguage;
+            }
+
+            if (selected && selected.label) {
+                var byLabel = candidate.audio.filter(function (a) {
+                    return a.label === selected.label;
+                })[0];
+
+                if (byLabel) return byLabel;
+            }
+
+            if (selected && selected.ukrainian) {
+                var ua = candidate.audio.filter(function (a) {
+                    return a.ukrainian;
+                })[0];
+
+                if (ua) return ua;
+            }
+
+            return selected;
+        }
+
+        function playSelected(entry, candidate, audioChoice) {
+            if (busy || !current()) return;
+
+            var selected = audioChoice || {};
+
+            saved.audio = selected.ukrainian ? 'uk' : selected.language || '';
+            saved.audioIndex = selected.index;
+            saved.audioLabel = selected.label || '';
+            saved.audioLanguage = selected.language || '';
+
+            format = candidate.format;
+            saved.quality = candidate.quality;
+
+            lastKey = entry.key || entry.season + ':' + entry.episode;
+
+            save();
+
+            self.play(entry, candidate, selected);
         }
 
         this.search = function (value) {
@@ -1557,7 +1781,7 @@
                     save();
                     self.load();
                 } else if (!items.length) {
-                    message('В Lift ничего не найдено');
+                    message('У Lift нічого не знайдено');
                 } else {
                     drawMatches();
                 }
@@ -1569,6 +1793,9 @@
         this.load = function () {
             clear();
 
+            candidateCache = {};
+            candidateReady = false;
+
             var s = begin();
 
             api(
@@ -1579,69 +1806,42 @@
             ).then(function (items) {
                 if (!live(s)) return;
 
-                finish();
-
                 all = items;
 
                 var seasons = unique(all.map(function (e) {
                     return e.season;
                 }));
 
-                if (seasons.indexOf(season) < 0) {
-                    season = seasons[0];
-                }
+                if (seasons.indexOf(season) < 0) season = seasons[0];
 
-                if (settings.autoplay && !autoChecked) {
-                    autoChecked = true;
+                // Always scan metadata, but never start playback automatically.
+                scanCandidates(s).then(function () {
+                    if (!live(s)) return;
 
-                    self.activity.loader(true);
-
-                    scanCandidates(s).then(function (candidates) {
-                        if (!live(s)) return;
-
-                        self.activity.loader(false);
-
-                        if (candidates.length) {
-                            autoCandidate = candidates[0];
-
-                            format = autoCandidate.format;
-
-                            saved.quality = autoCandidate.quality;
-                            saved.audio = autoCandidate.ua ? 'uk' : '';
-
-                            save();
-
-                            self.play(
-                                autoCandidate.entry,
-                                autoCandidate
-                            );
-                        } else {
-                            drawEntries();
-                        }
-                    }).catch(function () {
-                        if (live(s)) {
-                            self.activity.loader(false);
-                            drawEntries();
-                        }
-                    });
-                } else {
+                    finish();
                     drawEntries();
-                }
+                }).catch(function () {
+                    if (!live(s)) return;
+
+                    finish();
+                    candidateReady = true;
+                    drawEntries();
+                });
             }).catch(function (err) {
                 error(s, err, self.load);
             });
         };
 
-        this.play = function (entry, candidate) {
+        this.play = function (entry, candidate, audioChoice) {
             if (busy || !current()) return;
 
             if (infoSession) infoSession.abort();
 
             lastKey = entry.key || entry.season + ':' + entry.episode;
-
             save();
 
             var s = begin();
+
             var chosenFormat = candidate
                 ? candidate.format
                 : format;
@@ -1655,24 +1855,48 @@
 
                 finish();
 
-                var first = payload(
+                var firstAudio = resolveAudioForEntry(
                     entry,
                     chosenFormat,
-                    movie,
-                    url
+                    audioChoice
                 );
 
                 var list = all.filter(function (e) {
                     return e.season === entry.season &&
                         e.streams[chosenFormat];
                 }).map(function (e) {
+                    var itemCandidate = candidateCache[
+                        candidateKey(e, chosenFormat)
+                    ];
+
+                    var itemUrl = e === entry
+                        ? url
+                        : itemCandidate
+                            ? itemCandidate.url
+                            : e.streams[chosenFormat];
+
+                    var itemAudio = resolveAudioForEntry(
+                        e,
+                        chosenFormat,
+                        audioChoice
+                    );
+
                     return payload(
                         e,
                         chosenFormat,
                         movie,
-                        e === entry ? url : undefined
+                        itemUrl,
+                        itemAudio
                     );
                 });
+
+                var first = payload(
+                    entry,
+                    chosenFormat,
+                    movie,
+                    url,
+                    firstAudio
+                );
 
                 if (movie.id) {
                     L.Favorite.add('history', movie, 100);
@@ -1694,6 +1918,47 @@
                 drawEntries();
             });
         };
+
+        function showManualOptions() {
+            clear();
+
+            filter.set('sort', []);
+            filter.set('filter', []);
+
+            row(
+                '← Назад до списку',
+                'Повернутися до доступних варіантів',
+                drawEntries
+            );
+
+            all.filter(function (entry) {
+                return entry.season === season;
+            }).forEach(function (entry) {
+                Object.keys(entry.streams).forEach(function (f) {
+                    var title = entry.season == null
+                        ? entry.title
+                        : 'Серія ' + entry.label;
+
+                    var detail = [
+                        formatLabels[f],
+                        audioDescription(entry),
+                        entry.subtitles.length
+                            ? 'Субтитри: ' + entry.subtitles.length
+                            : ''
+                    ].filter(Boolean).join(' · ');
+
+                    row(
+                        title,
+                        detail,
+                        function () {
+                            chooseAudio(entry);
+                        }
+                    );
+                });
+            });
+
+            self.activate();
+        }
 
         this.create = function () {
             scroll.body().addClass('torrent-list');
@@ -1735,6 +2000,10 @@
                 } else if (a.stype === 'season') {
                     season = a.season;
                     lastKey = null;
+                    candidateCache = {};
+                    candidateReady = false;
+                    self.load();
+                    return;
                 }
 
                 drawEntries();
@@ -1863,7 +2132,7 @@
         ).trim();
 
         if (!title) {
-            L.Noty.show('У карточки нет названия');
+            L.Noty.show('У картки немає назви');
             return;
         }
 
