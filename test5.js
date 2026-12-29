@@ -1,6 +1,6 @@
 
 /*
- * Lift AutoPlay v1.0.0
+ * Lift AutoPlay v1.1.0
  * Automatic playback from Lift in Lampa
  *
  * Features:
@@ -15,6 +15,8 @@
  * - Server discovery and fallback mirrors
  * - Preferred server cache
  * - Playback error handling
+ * - Detailed diagnostics log
+ * - Copy diagnostics to clipboard
  *
  * Standalone plugin. No remote code.
  */
@@ -22,7 +24,7 @@
 (function (root) {
     'use strict';
 
-    var VERSION = '1.0.0';
+    var VERSION = '1.1.0';
 
     if (root.lampa_lift_autoplay_ready) return;
     root.lampa_lift_autoplay_ready = true;
@@ -43,7 +45,10 @@
     var preferred = '';
     var discoveryCache = null;
     var activeSessions = [];
+    var lastDiagnostic = null;
+
     var buttonClass = 'view--lift-autoplay';
+    var logButtonClass = 'view--lift-diagnostic';
 
     var FORMAT_PRIORITY = {
         dash_av1: 3,
@@ -106,6 +111,18 @@
         }
     }
 
+    // Видаляємо query-параметри, де можуть бути тимчасові токени.
+    function safeURL(value) {
+        if (!value) return '';
+
+        try {
+            var u = new URL(value);
+            return u.origin + u.pathname;
+        } catch (e) {
+            return String(value).split('?')[0].split('#')[0];
+        }
+    }
+
     function mediaCandidates(url, mirrors) {
         if (!mediaURL(url)) return [];
 
@@ -134,10 +151,166 @@
             .trim();
     }
 
+    function createDiagnostic(movie) {
+        return {
+            plugin: 'Lift AutoPlay',
+            version: VERSION,
+            created_at: new Date().toISOString(),
+
+            movie: {
+                title: movie.title || movie.name || '',
+                original_title: movie.original_title ||
+                    movie.original_name || '',
+                year: String(
+                    movie.release_date ||
+                    movie.first_air_date ||
+                    movie.year ||
+                    ''
+                ).slice(0, 4),
+                id: movie.id || null,
+                media_type: movie.media_type || null
+            },
+
+            preferred_server: preferred || null,
+
+            requests: [],
+            searches: [],
+            playlist: null,
+            matched_item: null,
+            selected_entry: null,
+            manifests: [],
+            selected_stream: null,
+            player_payload: null,
+            errors: []
+        };
+    }
+
+    function diagnosticError(s, stage, error) {
+        if (!s || !s.log) return;
+
+        s.log.errors.push({
+            time: new Date().toISOString(),
+            stage: stage,
+            message: error && error.message
+                ? error.message
+                : String(error || 'Unknown error')
+        });
+
+        lastDiagnostic = s.log;
+    }
+
+    function playlistDiagnostic(data) {
+        var result = {
+            title: data && data.title || null,
+            video_domains: Array.isArray(data && data.video_domains)
+                ? data.video_domains.map(function (item) {
+                    return host(item) || String(item);
+                })
+                : [],
+            entries: []
+        };
+
+        function add(item, season) {
+            if (!item || typeof item !== 'object') return;
+
+            var audio = item.audio || {};
+            var streams = item.streams || {};
+
+            result.entries.push({
+                title: item.title || null,
+                id: item.id || null,
+                video_key: item.video_key || null,
+                season: season == null ? null : season,
+                episode: item.episode == null ? null : item.episode,
+                episode_label: item.episode_label || null,
+
+                // Головна інформація для перевірки назв озвучення.
+                audio: {
+                    names: Array.isArray(audio.names)
+                        ? audio.names.slice()
+                        : [],
+                    raw: audio
+                },
+
+                streams: {
+                    hls: safeURL(streams.hls),
+                    dash_vp9: safeURL(streams.dash_vp9),
+                    dash_av1: safeURL(streams.dash_av1)
+                }
+            });
+        }
+
+        if (data && data.streams) {
+            add(data, null);
+        } else if (data && Array.isArray(data.seasons)) {
+            data.seasons.forEach(function (season) {
+                if (season && Array.isArray(season.episodes)) {
+                    season.episodes.forEach(function (episode) {
+                        add(episode, Number(season.season || 1));
+                    });
+                }
+            });
+        }
+
+        return result;
+    }
+
+    function captureApiResponse(s, path, server, data, value) {
+        if (!s || !s.log) return;
+
+        var record = {
+            time: new Date().toISOString(),
+            server: safeURL(server),
+            path: path,
+            status: 'success'
+        };
+
+        s.log.requests.push(record);
+
+        if (path.indexOf('/search?') === 0) {
+            var items = data && Array.isArray(data.items)
+                ? data.items
+                : [];
+
+            s.log.searches.push({
+                server: safeURL(server),
+                query: (function () {
+                    try {
+                        return decodeURIComponent(
+                            path.split('q=')[1] || ''
+                        );
+                    } catch (e) {
+                        return path;
+                    }
+                })(),
+
+                total_items: items.length,
+
+                // Зберігаємо результати пошуку, потрібні для перевірки збігу.
+                items: items.slice(0, 50).map(function (item) {
+                    return {
+                        id: item && item.id || null,
+                        name: item && item.name || null,
+                        origin_name: item && item.origin_name || null,
+                        year: item && item.year || null,
+                        type: item && item.type || null
+                    };
+                })
+            });
+        }
+
+        if (path.indexOf('/playlist?') === 0) {
+            s.log.playlist = playlistDiagnostic(data);
+        }
+
+        lastDiagnostic = s.log;
+    }
+
     function session() {
         var s = {
             closed: false,
-            pending: []
+            pending: [],
+            log: null
         };
 
         s.abort = function () {
@@ -268,7 +441,7 @@
             });
     }
 
-    function firstValid(hosts, requestFn, validate) {
+    function firstValid(hosts, requestFn, validate, onValid) {
         return new Promise(function (resolve, reject) {
             if (!hosts.length) {
                 return reject(new Error('Нет серверов Lift'));
@@ -286,6 +459,10 @@
                         if (settled) return;
 
                         var value = validate(data);
+
+                        if (onValid) {
+                            onValid(h, data, value);
+                        }
 
                         settled = true;
 
@@ -347,7 +524,10 @@
                         10000
                     );
                 },
-                validate
+                validate,
+                function (h, data, value) {
+                    captureApiResponse(s, path, h, data, value);
+                }
             ).then(function (result) {
                 cleanup();
 
@@ -356,6 +536,10 @@
                 }
 
                 preferred = result.host;
+
+                if (s.log) {
+                    s.log.preferred_server = preferred;
+                }
 
                 return result.value;
             }).catch(function (error) {
@@ -458,7 +642,8 @@
             var tracks = names.map(function (name, index) {
                 return {
                     id: index,
-                    name: String(name || '').trim() || 'Аудиодорожка ' + (index + 1)
+                    name: String(name || '').trim() ||
+                        'Аудиодорожка ' + (index + 1)
                 };
             });
 
@@ -546,12 +731,39 @@
                     throw new Error('Некорректный манифест');
                 }
 
+                var info = manifestMetadata(text, format);
+
+                if (s.log) {
+                    s.log.manifests.push({
+                        format: format,
+                        url: safeURL(candidates[index]),
+                        valid: true,
+                        resolution: info,
+                        content_type: format === 'hls'
+                            ? 'HLS'
+                            : 'DASH'
+                    });
+
+                    lastDiagnostic = s.log;
+                }
+
                 return {
                     url: candidates[index],
                     text: text,
-                    info: manifestMetadata(text, format)
+                    info: info
                 };
-            }).catch(function () {
+            }).catch(function (error) {
+                if (s.log) {
+                    s.log.manifests.push({
+                        format: format,
+                        url: safeURL(candidates[index]),
+                        valid: false,
+                        error: error.message
+                    });
+
+                    lastDiagnostic = s.log;
+                }
+
                 return next(index + 1);
             });
         }
@@ -737,8 +949,6 @@
                 tracks: tracks
             },
 
-            // Дополнительные метаданные Lift.
-            // Не все внешние плееры используют эти поля.
             lift: {
                 version: VERSION,
                 format: format,
@@ -750,6 +960,70 @@
         };
 
         return payload;
+    }
+
+    function recordSelectedEntry(s, entry) {
+        if (!s.log) return;
+
+        s.log.selected_entry = {
+            key: entry.key,
+            title: entry.title,
+            season: entry.season,
+            episode: entry.episode,
+
+            // Значення після обробки плагіном.
+            tracks: entry.tracks.map(function (track) {
+                return {
+                    id: track.id,
+                    name: track.name
+                };
+            }),
+
+            audio_names: entry.tracks.map(function (track) {
+                return track.name;
+            }),
+
+            streams: {
+                hls: safeURL(entry.streams.hls),
+                dash_vp9: safeURL(entry.streams.dash_vp9),
+                dash_av1: safeURL(entry.streams.dash_av1)
+            }
+        };
+
+        lastDiagnostic = s.log;
+    }
+
+    function recordPayload(s, payload, stream) {
+        if (!s.log) return;
+
+        s.log.selected_stream = {
+            format: stream.format,
+            url: safeURL(stream.url),
+            resolution: stream.info || null
+        };
+
+        s.log.player_payload = {
+            url: safeURL(payload.url),
+            title: payload.title,
+
+            translate: {
+                tracks: payload.translate &&
+                    payload.translate.tracks
+                    ? payload.translate.tracks
+                    : []
+            },
+
+            lift: payload.lift || null,
+
+            subtitles: (payload.subtitles || []).map(function (sub) {
+                return {
+                    label: sub.label,
+                    url: safeURL(sub.url)
+                };
+            })
+        };
+
+        lastDiagnostic = s.log;
     }
 
     function notify(message) {
@@ -772,6 +1046,69 @@
         activeSessions.slice().forEach(cleanup);
     }
 
+    function copyText(text) {
+        if (
+            root.navigator &&
+            root.navigator.clipboard &&
+            root.navigator.clipboard.writeText
+        ) {
+            return root.navigator.clipboard.writeText(text);
+        }
+
+        return new Promise(function (resolve, reject) {
+            try {
+                var textarea = root.document.createElement('textarea');
+
+                textarea.value = text;
+                textarea.setAttribute('readonly', '');
+                textarea.style.position = 'fixed';
+                textarea.style.left = '-9999px';
+                textarea.style.top = '0';
+
+                root.document.body.appendChild(textarea);
+                textarea.select();
+                textarea.setSelectionRange(0, textarea.value.length);
+
+                var success = root.document.execCommand('copy');
+
+                root.document.body.removeChild(textarea);
+
+                if (success) resolve();
+                else reject(new Error('Не вдалося скопіювати лог'));
+            } catch (e) {
+                reject(e);
+            }
+        });
+    }
+
+    function copyDiagnostic() {
+        if (!lastDiagnostic) {
+            notify('Спочатку запусти Lift, щоб створити лог');
+            return;
+        }
+
+        var log = JSON.parse(JSON.stringify(lastDiagnostic));
+
+        log.copied_at = new Date().toISOString();
+
+        var text;
+
+        try {
+            text = JSON.stringify(log, null, 2);
+        } catch (e) {
+            notify('Помилка формування діагностики');
+            return;
+        }
+
+        copyText(text)
+            .then(function () {
+                notify('Лог Lift скопійовано');
+            })
+            .catch(function () {
+                notify('Не вдалося скопіювати. Спробуй ще раз');
+            });
+    }
+
     function play(movie, button) {
         var title = String(
             movie.title ||
@@ -782,12 +1119,12 @@
         ).trim();
 
         if (!title) {
-            notify('У фильма отсутствует название');
+            notify('У фільму відсутня назва');
             return;
         }
 
         if (!L || !L.Player) {
-            notify('Плеер Lampa недоступен');
+            notify('Плеєр Lampa недоступний');
             return;
         }
 
@@ -795,11 +1132,14 @@
 
         var s = session();
 
+        s.log = createDiagnostic(movie);
+        lastDiagnostic = s.log;
+
         activeSessions.push(s);
 
         if (button) {
             button.addClass('disabled');
-            button.find('span').text('Загрузка...');
+            button.find('span').text('Завантаження...');
         }
 
         function restoreButton() {
@@ -810,13 +1150,17 @@
         }
 
         function fail(error) {
+            diagnosticError(s, 'playback', error);
+
+            lastDiagnostic = s.log;
+
             cleanup(s);
             restoreButton();
 
             notify(
                 error && error.message
                     ? error.message
-                    : 'Не удалось запустить Lift'
+                    : 'Не вдалося запустити Lift'
             );
         }
 
@@ -834,7 +1178,18 @@
 
                 var exact = matchMovie(items, movie);
 
-                if (exact) return exact;
+                if (exact) {
+                    s.log.matched_item = {
+                        id: exact.id,
+                        name: exact.name,
+                        origin_name: exact.origin_name || null,
+                        year: exact.year,
+                        type: exact.type
+                    };
+
+                    lastDiagnostic = s.log;
+                    return exact;
+                }
 
                 var original = movie.original_title ||
                     movie.original_name;
@@ -846,7 +1201,21 @@
                     return search(original).then(function (extra) {
                         if (s.closed) return null;
 
-                        return matchMovie(extra, movie);
+                        var matched = matchMovie(extra, movie);
+
+                        if (matched) {
+                            s.log.matched_item = {
+                                id: matched.id,
+                                name: matched.name,
+                                origin_name: matched.origin_name || null,
+                                year: matched.year,
+                                type: matched.type
+                            };
+
+                            lastDiagnostic = s.log;
+                        }
+
+                        return matched;
                     });
                 }
 
@@ -857,7 +1226,7 @@
 
                 if (!matched) {
                     throw new Error(
-                        'Фильм не найден в Lift или найдено несколько совпадений'
+                        'Фільм не знайдено в Lift або знайдено кілька збігів'
                     );
                 }
 
@@ -870,16 +1239,17 @@
             .then(function (list) {
                 if (s.closed || !list) return;
 
-                // Для кнопки просмотра выбираем полнометражный фильм.
                 var entry = list.filter(function (item) {
                     return item.season == null;
                 })[0];
 
                 if (!entry) {
                     throw new Error(
-                        'В плейлисте Lift нет полнометражного видео'
+                        'У плейлисті Lift немає повнометражного відео'
                     );
                 }
+
+                recordSelectedEntry(s, entry);
 
                 return selectStream(s, entry).then(function (stream) {
                     if (s.closed) return;
@@ -891,15 +1261,17 @@
                         stream
                     );
 
+                    recordPayload(s, payload, stream);
+
                     cleanup(s);
                     restoreButton();
+
+                    lastDiagnostic = s.log;
 
                     if (movie.id && L.Favorite) {
                         L.Favorite.add('history', movie, 100);
                     }
 
-                    // Стандартный механизм запуска Lampa.
-                    // Внешний проигрыватель выбирается настройками Lampa.
                     L.Player.play(payload);
                 });
             })
@@ -938,6 +1310,33 @@
         return button;
     }
 
+    function createDiagnosticButton() {
+        var button = root.$(
+            '<div class="full-start__button selector ' +
+            logButtonClass + '">' +
+                '<svg viewBox="0 0 24 24" fill="none" ' +
+                'aria-hidden="true">' +
+                    '<rect x="5" y="3" width="14" height="18" ' +
+                    'rx="2" stroke="currentColor" stroke-width="1.8"/>' +
+                    '<path d="M8 8H16M8 12H16M8 16H13" ' +
+                    'stroke="currentColor" stroke-width="1.8" ' +
+                    'stroke-linecap="round"/>' +
+                '</svg>' +
+                '<span>Скопіювати лог Lift</span>' +
+            '</div>'
+        );
+
+        button.on('hover:enter', function () {
+            copyDiagnostic();
+        });
+
+        button.on('click', function () {
+            copyDiagnostic();
+        });
+
+        return button;
+    }
+
     function install() {
         if (installed) return;
 
@@ -954,11 +1353,15 @@
 
             var render = event.object.activity.render();
 
-            if (render.find('.' + buttonClass).length) {
+            if (
+                render.find('.' + buttonClass).length ||
+                render.find('.' + logButtonClass).length
+            ) {
                 return;
             }
 
             var button = createButton(event.data.movie);
+            var diagnosticButton = createDiagnosticButton();
 
             var sources = render.find(
                 '.buttons--container'
@@ -966,13 +1369,20 @@
 
             if (sources.length) {
                 sources.append(button);
+                sources.append(diagnosticButton);
             } else {
                 var torrent = render.find('.view--torrent').first();
 
                 if (torrent.length) {
                     torrent.after(button);
+                    button.after(diagnosticButton);
                 } else {
-                    render.find('.full-start__buttons').append(button);
+                    var container = render.find(
+                        '.full-start__buttons'
+                    );
+
+                    container.append(button);
+                    container.append(diagnosticButton);
                 }
             }
         });
@@ -989,6 +1399,14 @@
             play: play,
 
             cancel: cancelAll,
+
+            copyLog: copyDiagnostic,
+
+            getLog: function () {
+                return lastDiagnostic
+                    ? JSON.parse(JSON.stringify(lastDiagnostic))
+                    : null;
+            },
 
             status: function () {
                 return {
