@@ -4,11 +4,23 @@
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
     var DASH_FORMATS = ['dash_av1', 'dash_vp9'];
+    var UK_FLAG = '\uD83C\uDDFA\uD83C\uDDE6';
     function unique(items) { return items.filter(function (x, i) { return items.indexOf(x) === i; }); }
     function escape(value) {
         return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
             return {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c];
         });
+    }
+    function isUkrainianTrack(name) {
+        var raw = String(name || '').trim();
+        if (!raw) return false;
+        return /(?:^|[\s(/\[_-])(укр|ukr|ua|українськ[а-яіїєґ']*)/i.test(raw) || /ledoyen/i.test(raw);
+    }
+    function formatVoiceLabel(name) {
+        var raw = String(name || '').trim();
+        if (!raw) return '';
+        if (raw.indexOf(UK_FLAG) >= 0) return raw;
+        return isUkrainianTrack(raw) ? raw + ' ' + UK_FLAG : raw;
     }
     function host(value) {
         var match = String(value || '').trim().match(/^(?:https:\/\/)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63})\/?$/i);
@@ -89,7 +101,10 @@
                     return {label: String(s.name || 'Субтитры'), url: s.url};
                 }),
                 // Names are indexed by physical stream index. APK's order is a display preference.
-                tracks: (Array.isArray(audio.names) ? audio.names : []).map(function (name) { return {name: String(name)}; })
+                tracks: (Array.isArray(audio.names) ? audio.names : []).map(function (name) {
+                    var raw = String(name);
+                    return {name: formatVoiceLabel(raw), rawName: raw};
+                })
             });
         }
         if (data.streams) add(data, null);
@@ -188,7 +203,7 @@
         var bitrate = info.bitrate >= 10000 ? (info.bitrate / 1000000).toFixed(2).replace('.', ',') + ' Мбит/с' : Math.round(info.bitrate / 1000) + ' кбит/с';
         return 'до ' + info.width + '×' + info.height + ' · ' + (info.videoOnly ? 'видео ' : '') + 'до ' + bitrate;
     }
-    var core = {manifestMetadata: manifestMetadata, metadataLabel: metadataLabel, collectPlaylists: collectPlaylists, matchMovie: matchMovie, domains: domains, entries: entries, searchItems: searchItems, firstValid: firstValid, escape: escape, mediaCandidates: mediaCandidates};
+    var core = {manifestMetadata: manifestMetadata, metadataLabel: metadataLabel, collectPlaylists: collectPlaylists, matchMovie: matchMovie, domains: domains, entries: entries, searchItems: searchItems, firstValid: firstValid, escape: escape, mediaCandidates: mediaCandidates, formatVoiceLabel: formatVoiceLabel};
     if (typeof module === 'object' && module.exports && !root.document) { module.exports = core; return; }
     if (!root.document || root.lampa_lift_plugin) return;
     root.lampa_lift_plugin = true;
@@ -284,7 +299,7 @@
             season: entry.season, episode: entry.episode,
             timeline: L.Timeline.view(hash, L.Timeline.link ? L.Timeline.link(movie, entry.season, entry.episode) : undefined),
             subtitles: entry.subtitles.map(function (sub) { return {url: sub.url, label: escape(sub.label)}; }),
-            translate: {tracks: entry.tracks.map(function (track) { return {name: escape(track.name)}; })}
+            translate: {tracks: entry.tracks.map(function (track) { return {name: escape(formatVoiceLabel(track.name)); }; })}
         };
     }
     var formatLabels = {hls: 'HLS', dash_vp9: 'DASH / VP9', dash_av1: 'DASH / AV1'};
@@ -366,7 +381,7 @@
                 var play = payload(entry, format, movie);
                 var details = [Number(play.timeline.percent) >= 90 ? 'Просмотрено' : '',
                     entry.season == null ? '' : entry.title, formatLabels[format]];
-                var voices = entry.tracks.map(function (t) { return t.name; }).join(' / ');
+                var voices = entry.tracks.map(function (t) { return formatVoiceLabel(t.name); }).filter(Boolean).join(' / ');
                 function detail(info) { return details.concat([metadataLabel(info), voices]).filter(Boolean).join(' · '); }
                 var key = renderingFormat + ':' + entry.streams[renderingFormat];
                 var cached = Object.prototype.hasOwnProperty.call(infoCache, key);
