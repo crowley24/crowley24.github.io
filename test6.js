@@ -1,16 +1,18 @@
-
 /*
- * Lift v0.4.3
+ * Lift v0.4.4
  * Dark / Gold interface + Cinematic Loader
  *
- * Based on Lift v0.4.2
+ * Based on Lift v0.4.3
  *
- * v0.4.3:
- * - Fixed settings registration
- * - Repeated SettingsApi registration attempts
- * - Added settings entry inside Lift catalogue
- * - Added direct LampaLift.openSettings() access
- * - Added fallback settings navigation
+ * v0.4.4:
+ * - Added a dedicated LIFT section to the native Lampa Settings menu.
+ * - Settings are registered through SettingsApi.addComponent().
+ * - LIFT settings appear before the "More" section.
+ * - Removed the settings row from the Lift catalogue.
+ * - Added native settings toggles and action buttons.
+ * - Improved registration retry and duplicate protection.
+ * - Test connection now aborts unfinished requests after success.
+ * - Intentional request cancellation is not counted as an error.
  *
  * Preserved:
  * - Fast multi-server playlist collection
@@ -30,7 +32,7 @@
 (function (root) {
     'use strict';
 
-    var VERSION = '0.4.3';
+    var VERSION = '0.4.4';
 
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
@@ -42,6 +44,7 @@
     var PLAYLIST_CACHE_TTL = 10 * 60 * 1000;
     var SETTINGS_KEY = 'lift_settings_v1';
 
+    var SETTINGS_COMPONENT = 'lift_settings_native';
     var COLLECT_GRACE = 850;
     var COLLECT_MAX_TIME = 6500;
     var MAX_CACHE_ITEMS = 20;
@@ -387,7 +390,7 @@
 
             function metadataFromTree(node) {
                 var values = [];
-                var names = ['colorPrimaries','transferCharacteristics','matrixCoefficients','videoRange','codecs','profile','value','schemeIdUri'];
+                var names = ['colorPrimaries','transferCharacteristics','matrixCoefficients','videoRange','codecs','profile'];
                 var current = node;
 
                 while (current && current.getAttribute) {
@@ -396,16 +399,15 @@
                         if (value) values.push(value);
                     });
 
-                    ['SupplementalProperty','EssentialProperty'].forEach(function (tag) {
-                        for (var c = 0; c < current.childNodes.length; c++) {
-                            var child = current.childNodes[c];
-                            if (child.nodeType === 1 && child.localName === tag) {
-                                values.push(child.getAttribute('schemeIdUri') || '',child.getAttribute('value') || '');
-                            }
+                    var children = current.children || current.childNodes || [];
+                    for (var c = 0; c < children.length; c++) {
+                        var child = children[c];
+                        if (child.nodeType === 1 && /^(SupplementalProperty|EssentialProperty)$/i.test(child.localName || child.nodeName)) {
+                            values.push(child.getAttribute('schemeIdUri') || '',child.getAttribute('value') || '');
                         }
-                    });
+                    }
 
-                    if (current.localName === 'Period') break;
+                    if (/^(MPD|Period)$/i.test(current.localName || current.nodeName)) break;
                     current = current.parentNode;
                 }
 
@@ -484,7 +486,9 @@
     var discoveryCache;
     var preferred = '';
     var installed = false;
-    var settingsRegistered = false;
+
+    var settingsComponentRegistered = false;
+    var settingsParamsRegistered = false;
     var settingsRetryTimer = null;
     var settingsRetryCount = 0;
 
@@ -497,7 +501,11 @@
 
     function isCancelled(error) {
         var message = String(error && error.message ? error.message : error || '').toLowerCase();
-        return message === 'cancelled' || message === 'abort' || message === 'aborted' || message.indexOf('запит перервано') >= 0;
+        return message === 'cancelled' ||
+            message === 'abort' ||
+            message === 'aborted' ||
+            message === 'aborterror' ||
+            message.indexOf('запит перервано') >= 0;
     }
 
     function recordError(error) {
@@ -505,6 +513,7 @@
             diagnostics.cancelled++;
             return;
         }
+
         diagnostics.errors++;
         diagnostics.lastError = String(error && error.message ? error.message : error || 'Unknown error').slice(0,300);
     }
@@ -515,9 +524,11 @@
         s.abort = function () {
             if (s.closed) return;
             s.closed = true;
+
             s.pending.slice().forEach(function (xhr) {
                 try { xhr.abort(); } catch (_) {}
             });
+
             s.pending = [];
         };
 
@@ -549,7 +560,9 @@
                 if (error) {
                     recordError(error);
                     reject(error);
-                } else resolve(value);
+                } else {
+                    resolve(value);
+                }
             }
 
             xhr.open('GET',url,true);
@@ -558,13 +571,26 @@
             xhr.onload = function () {
                 if (s.closed) return finish(new Error('cancelled'));
                 if (xhr.status < 200 || xhr.status >= 300) return finish(new Error('HTTP ' + xhr.status));
-                try { finish(null,json ? JSON.parse(xhr.responseText) : xhr.responseText); }
-                catch (_) { finish(new Error('Некоректна відповідь Lift')); }
+
+                try {
+                    finish(null,json ? JSON.parse(xhr.responseText) : xhr.responseText);
+                } catch (_) {
+                    finish(new Error('Некоректна відповідь Lift'));
+                }
             };
 
-            xhr.onerror = function () { finish(new Error('Мережа недоступна')); };
-            xhr.ontimeout = function () { finish(new Error('Час очікування запиту вичерпано')); };
-            xhr.onabort = function () { finish(new Error(s.closed ? 'cancelled' : 'Запит перервано')); };
+            xhr.onerror = function () {
+                finish(new Error('Мережа недоступна'));
+            };
+
+            xhr.ontimeout = function () {
+                finish(new Error('Час очікування запиту вичерпано'));
+            };
+
+            xhr.onabort = function () {
+                finish(new Error(s.closed ? 'cancelled' : 'Запит перервано'));
+            };
+
             xhr.send();
         });
     }
@@ -574,7 +600,9 @@
 
         if (!discoveryCache) {
             var saved = L.Storage.get('lift_domains_v1',{});
-            if (saved && Date.now()-saved.time < 86400000 && Array.isArray(saved.hosts)) discoveryCache = saved;
+            if (saved && Date.now()-saved.time < 86400000 && Array.isArray(saved.hosts)) {
+                discoveryCache = saved;
+            }
         }
 
         if (discoveryCache && Date.now()-discoveryCache.time < 86400000) {
@@ -584,10 +612,14 @@
         return request(s,DISCOVERY,false,4000).then(function (text) {
             var found = domains(text);
             if (!found.length) throw new Error('empty discovery');
+
             discoveryCache = {time:Date.now(),hosts:found};
             L.Storage.set('lift_domains_v1',discoveryCache);
+
             return found;
-        }).catch(function () { return []; });
+        }).catch(function () {
+            return [];
+        });
     }
 
     function api(s,path,validate,collect,stage) {
@@ -598,10 +630,12 @@
             var hosts = unique((preferred ? [preferred] : []).concat(found,domains(FALLBACK)));
             var group = session();
             var abortGroup = {abort:group.abort};
+
             s.pending.push(abortGroup);
 
             function cleanup() {
                 group.abort();
+
                 var i = s.pending.indexOf(abortGroup);
                 if (i >= 0) s.pending.splice(i,1);
             }
@@ -612,9 +646,12 @@
                 return request(group,h+path,true,collect ? COLLECT_MAX_TIME : 10000);
             },validate).then(function (result) {
                 cleanup();
+
                 if (s.closed) throw new Error('cancelled');
+
                 preferred = result.host;
                 diagnostics.lastHost = result.host;
+
                 return result.value;
             },function (e) {
                 cleanup();
@@ -634,6 +671,7 @@
                 if (format === 'hls' ? !/^\s*#EXTM3U/.test(text) : !/<MPD[\s>]/.test(text)) {
                     throw new Error('Некоректний маніфест ' + format);
                 }
+
                 return {url:candidates[i],text:text};
             }).catch(function (error) {
                 if (isCancelled(error)) throw error;
@@ -645,7 +683,9 @@
     }
 
     function probe(s,entry,format) {
-        return readManifest(s,entry,format).then(function (result) { return result.url; });
+        return readManifest(s,entry,format).then(function (result) {
+            return result.url;
+        });
     }
 
     function payload(entry,format,movie,url) {
@@ -664,15 +704,29 @@
             season:entry.season,
             episode:entry.episode,
             timeline:L.Timeline.view(hash,L.Timeline.link ? L.Timeline.link(movie,entry.season,entry.episode) : undefined),
-            subtitles:entry.subtitles.map(function (sub) { return {url:sub.url,label:escape(sub.label)}; }),
-            translate:{tracks:entry.tracks.map(function (track) { return {name:escape(markUkrainianVoice(track.name))}; })}
+            subtitles:entry.subtitles.map(function (sub) {
+                return {url:sub.url,label:escape(sub.label)};
+            }),
+            translate:{
+                tracks:entry.tracks.map(function (track) {
+                    return {name:escape(markUkrainianVoice(track.name))};
+                })
+            }
         };
     }
 
-    var formatLabels = {hls:'HLS',dash_vp9:'DASH / VP9',dash_av1:'DASH / AV1'};
+    var formatLabels = {
+        hls:'HLS',
+        dash_vp9:'DASH / VP9',
+        dash_av1:'DASH / AV1'
+    };
 
     function defaultSettings() {
-        return {autoFormat:true,playlistCache:true,showDiagnostics:false};
+        return {
+            autoFormat:true,
+            playlistCache:true,
+            showDiagnostics:false
+        };
     }
 
     function loadSettings() {
@@ -694,6 +748,29 @@
             playlistCache:Boolean(settings.playlistCache),
             showDiagnostics:Boolean(settings.showDiagnostics)
         });
+    }
+
+    function updateOneSetting(name,value) {
+        var settings = loadSettings();
+        settings[name] = Boolean(value);
+        saveSettings(settings);
+    }
+
+    function getNativeSetting(name,defaultValue) {
+        try {
+            if (L.Storage.field) {
+                var value = L.Storage.field(name);
+                if (typeof value === 'boolean') return value;
+            }
+        } catch (_) {}
+
+        return L.Storage.get(name,defaultValue);
+    }
+
+    function syncNativeSettings() {
+        updateOneSetting('autoFormat',getNativeSetting('lift_auto_format',true));
+        updateOneSetting('playlistCache',getNativeSetting('lift_playlist_cache',true));
+        updateOneSetting('showDiagnostics',getNativeSetting('lift_show_diagnostics',false));
     }
 
     function playlistCacheGet(id) {
@@ -721,9 +798,12 @@
         cache[String(id)] = {time:Date.now(),entries:safeJSON(items,[])};
 
         var keys = Object.keys(cache);
-        keys.sort(function (a,b) { return Number(cache[b].time || 0)-Number(cache[a].time || 0); });
+        keys.sort(function (a,b) {
+            return Number(cache[b].time || 0)-Number(cache[a].time || 0);
+        });
 
         while (keys.length > MAX_CACHE_ITEMS) delete cache[keys.pop()];
+
         L.Storage.set(PLAYLIST_CACHE_KEY,cache);
     }
 
@@ -732,7 +812,9 @@
             return JSON.stringify(items.map(function (entry) {
                 return [entry.key,entry.season,entry.episode,entry.streams,entry.tracks,entry.subtitles];
             }));
-        } catch (_) { return String(Date.now()); }
+        } catch (_) {
+            return String(Date.now());
+        }
     }
 
     function copyText(value) {
@@ -742,7 +824,9 @@
             if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
                 root.navigator.clipboard.writeText(value).then(function () {
                     L.Noty.show('Діагностику скопійовано');
-                }).catch(function () { fallbackCopy(value); });
+                }).catch(function () {
+                    fallbackCopy(value);
+                });
                 return;
             }
         } catch (_) {}
@@ -757,17 +841,25 @@
             area.setAttribute('readonly','readonly');
             area.style.position = 'fixed';
             area.style.left = '-9999px';
+
             root.document.body.appendChild(area);
             area.select();
+
             var success = root.document.execCommand('copy');
             root.document.body.removeChild(area);
+
             L.Noty.show(success ? 'Діагностику скопійовано' : 'Не вдалося скопіювати. Перевірте підтримку буфера обміну.');
-        } catch (_) { L.Noty.show('Не вдалося скопіювати діагностику'); }
+        } catch (_) {
+            L.Noty.show('Не вдалося скопіювати діагностику');
+        }
     }
 
     function diagnosticReport() {
         return [
-            'LIFT DIAGNOSTICS','Version: ' + VERSION,'Date: ' + new Date().toISOString(),'',
+            'LIFT DIAGNOSTICS',
+            'Version: ' + VERSION,
+            'Date: ' + new Date().toISOString(),
+            '',
             'Requests: ' + diagnostics.requests,
             'Errors: ' + diagnostics.errors,
             'Cancelled: ' + diagnostics.cancelled,
@@ -775,19 +867,241 @@
             'Last duration: ' + diagnostics.lastDuration + ' ms',
             'Last status: ' + diagnostics.lastStatus,
             'Last host: ' + diagnostics.lastHost,
-            'Last format: ' + diagnostics.lastFormat,'',
+            'Last format: ' + diagnostics.lastFormat,
+            '',
             'Cache hits: ' + diagnostics.cacheHits,
             'Cache misses: ' + diagnostics.cacheMisses,
             'Cache refreshes: ' + diagnostics.cacheRefreshes,
             'Cache refresh errors: ' + diagnostics.cacheRefreshErrors,
-            'Format fallbacks: ' + diagnostics.formatFallbacks,'',
+            'Format fallbacks: ' + diagnostics.formatFallbacks,
+            '',
             'Last error: ' + diagnostics.lastError,
             'Preferred server: ' + (preferred || 'not selected')
         ].join('\n');
     }
 
+    function showDiagnostics() {
+        L.Modal.open({
+            title:'Діагностика LIFT',
+            html:'<div style="padding:15px;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.6">' + escape(diagnosticReport()) + '</div>',
+            size:'large'
+        });
+    }
+
+    function testConnection() {
+        var s = session();
+
+        L.Noty.show('Перевірка серверів Lift…');
+
+        discover(s).then(function (found) {
+            if (s.closed) throw new Error('cancelled');
+
+            var hosts = unique((preferred ? [preferred] : []).concat(found,domains(FALLBACK)));
+
+            return firstValid(hosts,function (h) {
+                return request(s,h + '/search?q=Lift',true,5000);
+            },searchItems).then(function (result) {
+                if (s.closed) throw new Error('cancelled');
+
+                preferred = result.host;
+                diagnostics.lastHost = result.host;
+
+                L.Noty.show('З’єднання успішне: ' + result.host);
+            });
+        }).catch(function (err) {
+            if (!isCancelled(err)) {
+                L.Noty.show('Не вдалося підключитися до серверів Lift');
+            }
+        }).then(function () {
+            /*
+             * Any still-running checks are intentionally cancelled.
+             * Their AbortError is counted as cancellation, not failure.
+             */
+            s.abort();
+        });
+    }
+
+    function registerSettingsParams() {
+        if (settingsParamsRegistered) return true;
+        if (!L || !L.SettingsApi || typeof L.SettingsApi.addParam !== 'function') return false;
+
+        try {
+            L.SettingsApi.addParam({
+                component:SETTINGS_COMPONENT,
+                param:{
+                    name:'lift_auto_format',
+                    type:'trigger',
+                    'default':true
+                },
+                field:{
+                    name:'Автоматичний вибір формату',
+                    description:'AV1 → VP9 → HLS. Якщо формат недоступний, LIFT спробує наступний.'
+                },
+                onChange:function () {
+                    updateOneSetting('autoFormat',getNativeSetting('lift_auto_format',true));
+                }
+            });
+
+            L.SettingsApi.addParam({
+                component:SETTINGS_COMPONENT,
+                param:{
+                    name:'lift_playlist_cache',
+                    type:'trigger',
+                    'default':true
+                },
+                field:{
+                    name:'Кеш плейлистів',
+                    description:'Показувати збережений плейлист одразу та оновлювати його у фоні.'
+                },
+                onChange:function () {
+                    updateOneSetting('playlistCache',getNativeSetting('lift_playlist_cache',true));
+                }
+            });
+
+            L.SettingsApi.addParam({
+                component:SETTINGS_COMPONENT,
+                param:{
+                    name:'lift_show_diagnostics',
+                    type:'trigger',
+                    'default':false
+                },
+                field:{
+                    name:'Увімкнути діагностику',
+                    description:'Дозволяє переглядати та копіювати статистику роботи LIFT.'
+                },
+                onChange:function () {
+                    updateOneSetting('showDiagnostics',getNativeSetting('lift_show_diagnostics',false));
+                }
+            });
+
+            L.SettingsApi.addParam({
+                component:SETTINGS_COMPONENT,
+                param:{
+                    name:'lift_test_connection',
+                    type:'button'
+                },
+                field:{
+                    name:'Перевірити підключення',
+                    description:'Перевірити доступність серверів LIFT.'
+                },
+                onRender:function (item) {
+                    item.on('hover:enter click',function () {
+                        testConnection();
+                    });
+                }
+            });
+
+            L.SettingsApi.addParam({
+                component:SETTINGS_COMPONENT,
+                param:{
+                    name:'lift_show_diagnostic_report',
+                    type:'button'
+                },
+                field:{
+                    name:'Переглянути діагностику',
+                    description:'Відкрити звіт про запити, помилки та кеш.'
+                },
+                onRender:function (item) {
+                    item.on('hover:enter click',function () {
+                        syncNativeSettings();
+
+                        if (!loadSettings().showDiagnostics) {
+                            L.Noty.show('Спочатку увімкніть діагностику');
+                            return;
+                        }
+
+                        showDiagnostics();
+                    });
+                }
+            });
+
+            L.SettingsApi.addParam({
+                component:SETTINGS_COMPONENT,
+                param:{
+                    name:'lift_copy_diagnostic_report',
+                    type:'button'
+                },
+                field:{
+                    name:'Скопіювати діагностику',
+                    description:'Скопіювати звіт для надсилання.'
+                },
+                onRender:function (item) {
+                    item.on('hover:enter click',function () {
+                        syncNativeSettings();
+
+                        if (!loadSettings().showDiagnostics) {
+                            L.Noty.show('Спочатку увімкніть діагностику');
+                            return;
+                        }
+
+                        copyText(diagnosticReport());
+                    });
+                }
+            });
+
+            settingsParamsRegistered = true;
+            syncNativeSettings();
+
+            return true;
+        } catch (e) {
+            settingsParamsRegistered = false;
+            return false;
+        }
+    }
+
+    function registerSettings() {
+        if (!L || !L.SettingsApi) return false;
+
+        if (!settingsComponentRegistered) {
+            if (typeof L.SettingsApi.addComponent !== 'function') return false;
+
+            try {
+                L.SettingsApi.addComponent({
+                    component:SETTINGS_COMPONENT,
+                    name:'LIFT',
+                    icon:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 3h4v14h12v4H4V3zm7 0h9v4h-9V3zm0 7h9v4h-9v-4z"/></svg>',
+                    before:'more'
+                });
+
+                settingsComponentRegistered = true;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        return registerSettingsParams();
+    }
+
+    function ensureSettingsRegistered() {
+        if (settingsRetryTimer) {
+            clearTimeout(settingsRetryTimer);
+            settingsRetryTimer = null;
+        }
+
+        settingsRetryCount = 0;
+
+        function retry() {
+            if (registerSettings()) {
+                settingsRetryTimer = null;
+                return;
+            }
+
+            settingsRetryCount++;
+
+            if (settingsRetryCount < 30) {
+                settingsRetryTimer = root.setTimeout(retry,1000);
+            } else {
+                settingsRetryTimer = null;
+            }
+        }
+
+        retry();
+    }
+
     /*
-     * Dedicated settings page.
+     * Optional direct settings page.
+     * It is not added to the Lift catalogue.
+     * Normal settings access is through Lampa's native Settings menu.
      */
 
     function SettingsComponent(object) {
@@ -797,69 +1111,58 @@
         var rows = [];
         var last = null;
         var destroyed = false;
-        var settings = loadSettings();
 
         function row(title,detail,action) {
             var node = root.$('<div class="online selector lift-premium__row"><div class="online__body"><div class="online__title"></div><div class="online__quality"></div></div></div>');
+
             node.find('.online__title').text(title);
             node.find('.online__quality').text(detail || '');
+
             node.on('hover:enter',action);
             node.on('hover:focus',function () {
                 last = node[0];
                 scroll.update(node,true);
             });
+
             scroll.append(node);
             rows.push(node);
-            return node;
-        }
-
-        function save() {
-            saveSettings(settings);
         }
 
         function draw() {
+            var settings = loadSettings();
+
             scroll.clear();
             rows = [];
 
             row('Автовибір формату: ' + (settings.autoFormat ? 'Увімкнено' : 'Вимкнено'),
-                settings.autoFormat ? 'AV1 → VP9 → HLS. Формат обирається автоматично.' : 'Формат можна вибрати вручну в каталозі.',
+                'AV1 → VP9 → HLS.',
                 function () {
                     settings.autoFormat = !settings.autoFormat;
-                    save();
-                    L.Noty.show('Автовибір формату ' + (settings.autoFormat ? 'увімкнено' : 'вимкнено'));
+                    saveSettings(settings);
                     draw();
                 });
 
             row('Кеш плейлистів: ' + (settings.playlistCache ? 'Увімкнено' : 'Вимкнено'),
-                settings.playlistCache ? 'Кеш 10 хвилин. Спочатку показується збережений список.' : 'Плейлисти завантажуються без кешу.',
+                'Кешування та фонове оновлення.',
                 function () {
                     settings.playlistCache = !settings.playlistCache;
-                    save();
-                    L.Noty.show('Кеш плейлистів ' + (settings.playlistCache ? 'увімкнено' : 'вимкнено'));
+                    saveSettings(settings);
                     draw();
                 });
 
             row('Діагностика: ' + (settings.showDiagnostics ? 'Увімкнена' : 'Вимкнена'),
-                'Статистика запитів, помилок та роботи кешу.',
+                'Статистика роботи плагіна.',
                 function () {
                     settings.showDiagnostics = !settings.showDiagnostics;
-                    save();
-                    L.Noty.show('Діагностику ' + (settings.showDiagnostics ? 'увімкнено' : 'вимкнено'));
+                    saveSettings(settings);
                     draw();
                 });
 
-            row('Перевірити підключення','Перевірка доступності серверів Lift.',testConnection);
+            row('Перевірити підключення','Перевірка серверів LIFT.',testConnection);
 
             if (settings.showDiagnostics) {
-                row('Переглянути діагностику','Показати статистику роботи Lift.',function () {
-                    L.Modal.open({
-                        title:'Діагностика LIFT',
-                        html:'<div style="padding:15px;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.6">' + escape(diagnosticReport()) + '</div>',
-                        size:'large'
-                    });
-                });
-
-                row('Скопіювати діагностику','Скопіювати звіт для надсилання.',function () {
+                row('Переглянути діагностику','Відкрити звіт.',showDiagnostics);
+                row('Скопіювати діагностику','Скопіювати звіт.',function () {
                     copyText(diagnosticReport());
                 });
             }
@@ -867,38 +1170,27 @@
             self.activate();
         }
 
-        function testConnection() {
-            var s = session();
-            L.Noty.show('Перевірка серверів Lift…');
-
-            discover(s).then(function (found) {
-                if (s.closed) return;
-
-                var hosts = unique((preferred ? [preferred] : []).concat(found,domains(FALLBACK)));
-
-                return firstValid(hosts,function (h) {
-                    return request(s,h + '/search?q=Lift',true,5000);
-                },searchItems).then(function (result) {
-                    if (s.closed) return;
-                    preferred = result.host;
-                    diagnostics.lastHost = result.host;
-                    L.Noty.show('З’єднання успішне: ' + result.host);
-                });
-            }).catch(function (err) {
-                if (!isCancelled(err)) L.Noty.show('Не вдалося підключитися до серверів Lift');
-            }).then(function () { s.abort(); });
-        }
-
         this.create = function () {
             installStyle();
+
             var view = explorer.render();
             view.addClass('lift-premium');
             scroll.body().addClass('torrent-list');
 
-            explorer.appendHead(root.$('<div class="lift-brand"><div class="lift-brand__logo">L</div><div class="lift-brand__text"><div class="lift-brand__title">LIFT</div><div class="lift-brand__subtitle">НАЛАШТУВАННЯ</div></div><div class="lift-brand__version">v' + VERSION + '</div></div>'));
-            explorer.appendFiles(scroll.render());
+            explorer.appendHead(root.$(
+                '<div class="lift-brand">' +
+                    '<div class="lift-brand__logo">L</div>' +
+                    '<div class="lift-brand__text">' +
+                        '<div class="lift-brand__title">LIFT</div>' +
+                        '<div class="lift-brand__subtitle">НАЛАШТУВАННЯ</div>' +
+                    '</div>' +
+                    '<div class="lift-brand__version">v' + VERSION + '</div>' +
+                '</div>'
+            ));
 
+            explorer.appendFiles(scroll.render());
             draw();
+
             return self.render();
         };
 
@@ -926,9 +1218,18 @@
             L.Controller.toggle('content');
         };
 
-        this.render = function () { return explorer.render(); };
-        this.start = function () { self.activate(); };
-        this.back = function () { L.Activity.backward(); };
+        this.render = function () {
+            return explorer.render();
+        };
+
+        this.start = function () {
+            self.activate();
+        };
+
+        this.back = function () {
+            L.Activity.backward();
+        };
+
         this.pause = function () {};
         this.stop = function () {};
 
@@ -989,18 +1290,23 @@
             return !destroyed && !stopped && L.Activity.active().activity === self.activity;
         }
 
-        function live(s) { return current() && job === s && !s.closed; }
+        function live(s) {
+            return current() && job === s && !s.closed;
+        }
 
         function setLoaderStatus(status) {
             if (!loader || !loader.length) return;
+
             loader.find('.lift-loader__status').text(status || 'Завантаження');
+
             loader.find('.lift-loader__description').text(
                 status === 'Пошук серверів Lift' ? 'Встановлення з’єднання з відеосерверами' :
                 status === 'Отримання даних із серверів Lift' ? 'Завантаження доступних відеоджерел' :
                 status === 'Пошук фільму у Lift' ? 'Пошук відповідного фільму або серіалу' :
                 status === 'Завантаження плейлиста' ? 'Отримання списку доступних відеопотоків' :
                 status === 'Перевірка відеопотоку' ? 'Перевірка доступності обраного джерела' :
-                status === 'Оновлення плейлиста' ? 'Оновлення списку відеопотоків у фоні' : 'Будь ласка, зачекайте'
+                status === 'Оновлення плейлиста' ? 'Оновлення списку відеопотоків у фоні' :
+                'Будь ласка, зачекайте'
             );
         }
 
@@ -1015,24 +1321,37 @@
         }
 
         function save() {
-            choices[cardKey] = {id:selectedId,season:season,format:format,last:lastKey};
+            choices[cardKey] = {
+                id:selectedId,
+                season:season,
+                format:format,
+                last:lastKey
+            };
+
             var keys = Object.keys(choices);
             while (keys.length > 200) delete choices[keys.shift()];
+
             L.Storage.set('lift_choices_v3',choices);
         }
 
         function begin(status) {
             if (job) job.abort();
+
             job = session();
             busy = true;
             showLoader(status || 'Завантаження Lift');
+
             return job;
         }
 
-        function finish() { busy = false; hideLoader(); }
+        function finish() {
+            busy = false;
+            hideLoader();
+        }
 
         function clear() {
             if (infoSession) infoSession.abort();
+
             scroll.clear();
             rows = [];
             last = null;
@@ -1040,42 +1359,43 @@
 
         function row(title,detail,action,key) {
             var node = root.$('<div class="online selector lift-premium__row"><div class="online__body"><div class="online__title"></div><div class="online__quality"></div></div></div>');
+
             node.find('.online__title').text(title);
             node.find('.online__quality').text(detail || '');
+
             if (key != null) node.attr('data-lift-entry',key);
 
             node.on('hover:enter',action);
+
             node.on('hover:focus',function () {
                 last = node[0];
+
                 if (key != null) {
                     lastKey = key;
                     save();
                     inspectFocusedEntry(node,key);
                 }
+
                 scroll.update(node,true);
             });
 
             scroll.append(node);
             rows.push(node);
-            if (key != null && String(key) === String(lastKey)) last = node[0];
-            return node;
-        }
 
-        function addSettingsRow() {
-            row('Налаштування LIFT','Формат відтворення, кеш і діагностика.',function () {
-                openSettings();
-            }).addClass('lift-settings-row');
+            if (key != null && String(key) === String(lastKey)) last = node[0];
+
+            return node;
         }
 
         function message(text,retry) {
             clear();
-            addSettingsRow();
             row(text,'Натисніть, щоб повторити',retry || self.search);
             self.activate();
         }
 
         function error(s,err,retry) {
             if (!live(s)) return;
+
             finish();
             message(err.message || 'Не вдалося завантажити Lift',retry);
         }
@@ -1084,28 +1404,48 @@
             for (var i = 0; i < FORMAT_PRIORITY.length; i++) {
                 if (available.indexOf(FORMAT_PRIORITY[i]) >= 0) return FORMAT_PRIORITY[i];
             }
+
             return available[0];
         }
 
         function updateFilters() {
-            var seasons = unique(all.map(function (e) { return e.season; }));
+            settings = loadSettings();
+
+            var seasons = unique(all.map(function (e) {
+                return e.season;
+            }));
+
             if (seasons.indexOf(season) < 0) season = seasons[0];
 
             var available = unique([].concat.apply([],all.filter(function (e) {
                 return e.season === season;
-            }).map(function (e) { return Object.keys(e.streams); })));
+            }).map(function (e) {
+                return Object.keys(e.streams);
+            })));
 
-            if (settings.autoFormat) format = preferredFormat(available) || format;
-            else if (available.indexOf(format) < 0) format = preferredFormat(available) || available[0];
+            if (settings.autoFormat) {
+                format = preferredFormat(available) || format;
+            } else if (available.indexOf(format) < 0) {
+                format = preferredFormat(available) || available[0];
+            }
 
             filter.set('sort',settings.autoFormat ? [] : available.map(function (f) {
-                return {title:formatLabels[f],format:f,selected:f === format};
+                return {
+                    title:formatLabels[f],
+                    format:f,
+                    selected:f === format
+                };
             }));
 
             filter.chosen('sort',settings.autoFormat || !format ? [] : [formatLabels[format]]);
 
             filter.set('filter',seasons.length && seasons[0] != null ? seasons.map(function (n) {
-                return {title:'Сезон ' + n,stype:'season',season:n,selected:n === season};
+                return {
+                    title:'Сезон ' + n,
+                    stype:'season',
+                    season:n,
+                    selected:n === season
+                };
             }) : []);
 
             filter.chosen('filter',season == null ? [] : ['Сезон ' + season]);
@@ -1127,6 +1467,7 @@
 
             var renderFormat = format;
             var cacheKey = renderFormat + ':' + entry.streams[renderFormat];
+
             if (Object.prototype.hasOwnProperty.call(infoCache,cacheKey)) return;
 
             var s = infoSession = session();
@@ -1137,8 +1478,12 @@
                 var info = manifestMetadata(manifest.text,renderFormat);
                 infoCache[cacheKey] = info;
 
-                var voices = entry.tracks.map(function (t) { return markUkrainianVoice(t.name); }).filter(Boolean).join(' / ');
+                var voices = entry.tracks.map(function (t) {
+                    return markUkrainianVoice(t.name);
+                }).filter(Boolean).join(' / ');
+
                 var timeline = payload(entry,renderFormat,movie);
+
                 var details = [
                     Number(timeline.timeline.percent) >= 90 ? 'Переглянуто' : '',
                     entry.season == null ? '' : 'Сезон ' + entry.season,
@@ -1154,7 +1499,6 @@
         function drawEntries() {
             clear();
             updateFilters();
-            addSettingsRow();
 
             var renderingFormat = format;
 
@@ -1169,15 +1513,23 @@
                     formatLabels[renderingFormat]
                 ];
 
-                var voices = entry.tracks.map(function (t) { return markUkrainianVoice(t.name); }).filter(Boolean).join(' / ');
+                var voices = entry.tracks.map(function (t) {
+                    return markUkrainianVoice(t.name);
+                }).filter(Boolean).join(' / ');
+
                 var key = entry.key || entry.season + ':' + entry.episode;
                 var infoKey = renderingFormat + ':' + entry.streams[renderingFormat];
-                var cachedInfo = Object.prototype.hasOwnProperty.call(infoCache,infoKey) ? metadataLabel(infoCache[infoKey]) : '';
+
+                var cachedInfo = Object.prototype.hasOwnProperty.call(infoCache,infoKey)
+                    ? metadataLabel(infoCache[infoKey])
+                    : '';
 
                 row(
                     entry.season == null ? entry.title : 'Серія ' + entry.label,
                     details.concat([cachedInfo,voices]).filter(Boolean).join(' · '),
-                    function () { self.play(entry); },
+                    function () {
+                        self.play(entry);
+                    },
                     key
                 );
             });
@@ -1188,17 +1540,21 @@
 
         function drawMatches() {
             clear();
+
             filter.set('sort',[]);
             filter.set('filter',[]);
-            addSettingsRow();
 
             matches.forEach(function (item) {
-                row(item.name,[item.year,item.origin_name,item.quality].filter(Boolean).join(' · '),function () {
-                    selectedId = item.id;
-                    lastKey = null;
-                    save();
-                    self.load();
-                }).attr('data-lift-result',item.id);
+                row(
+                    item.name,
+                    [item.year,item.origin_name,item.quality].filter(Boolean).join(' · '),
+                    function () {
+                        selectedId = item.id;
+                        lastKey = null;
+                        save();
+                        self.load();
+                    }
+                ).attr('data-lift-result',item.id);
             });
 
             self.activate();
@@ -1222,7 +1578,13 @@
             var s = begin('Пошук фільму у Lift');
 
             function find(title) {
-                return api(s,'/search?q=' + encodeURIComponent(title),searchItems,false,setLoaderStatus);
+                return api(
+                    s,
+                    '/search?q=' + encodeURIComponent(title),
+                    searchItems,
+                    false,
+                    setLoaderStatus
+                );
             }
 
             find(query).then(function (items) {
@@ -1230,43 +1592,56 @@
 
                 var original = movie.original_title || movie.original_name;
 
-                if (manualSearch || matchMovie(items,movie) || !original || normalizeTitle(original) === normalizeTitle(query)) return items;
+                if (manualSearch || matchMovie(items,movie) || !original || normalizeTitle(original) === normalizeTitle(query)) {
+                    return items;
+                }
 
                 return find(original).then(function (extra) {
                     var ids = {};
+
                     return items.concat(extra).filter(function (item) {
                         if (ids[item.id]) return false;
                         ids[item.id] = true;
                         return true;
                     });
-                }).catch(function () { return items; });
+                }).catch(function () {
+                    return items;
+                });
             }).then(function (items) {
                 if (!live(s)) return;
 
                 finish();
                 matches = items;
+
                 var exact = manualSearch ? null : matchMovie(items,movie);
 
                 if (exact) {
                     selectedId = exact.id;
                     save();
                     self.load();
-                } else if (!items.length) message('У Lift нічого не знайдено');
-                else drawMatches();
-            }).catch(function (err) { error(s,err); });
+                } else if (!items.length) {
+                    message('У Lift нічого не знайдено');
+                } else {
+                    drawMatches();
+                }
+            }).catch(function (err) {
+                error(s,err);
+            });
         };
 
         this.load = function () {
             clear();
-            var s = begin('Завантаження плейлиста');
 
+            var s = begin('Завантаження плейлиста');
             var cache = settings.playlistCache ? playlistCacheGet(selectedId) : null;
 
             if (cache && cache.length) {
                 diagnostics.cacheHits++;
                 all = cache;
+
                 finish();
                 drawEntries();
+
                 diagnostics.cacheRefreshes++;
 
                 api(s,'/playlist?id=' + encodeURIComponent(selectedId),entries,true,null).then(function (items) {
@@ -1276,7 +1651,9 @@
                     var newKey = stablePlaylistKey(items);
 
                     if (settings.playlistCache) {
-                        try { playlistCacheSet(selectedId,items); } catch (_) {}
+                        try {
+                            playlistCacheSet(selectedId,items);
+                        } catch (_) {}
                     }
 
                     if (oldKey !== newKey) {
@@ -1285,8 +1662,12 @@
                     }
                 }).catch(function (err) {
                     if (!live(s)) return;
+
                     diagnostics.cacheRefreshErrors++;
-                    if (!isCancelled(err)) diagnostics.lastError = String(err && err.message ? err.message : err).slice(0,300);
+
+                    if (!isCancelled(err)) {
+                        diagnostics.lastError = String(err && err.message ? err.message : err).slice(0,300);
+                    }
                 });
 
                 return;
@@ -1296,10 +1677,13 @@
 
             api(s,'/playlist?id=' + encodeURIComponent(selectedId),entries,true,setLoaderStatus).then(function (items) {
                 if (!live(s)) return;
+
                 all = items;
 
                 if (settings.playlistCache) {
-                    try { playlistCacheSet(selectedId,items); } catch (_) {}
+                    try {
+                        playlistCacheSet(selectedId,items);
+                    } catch (_) {}
                 }
 
                 finish();
@@ -1327,7 +1711,9 @@
                 FORMAT_PRIORITY.forEach(function (f) {
                     if (available.indexOf(f) >= 0) candidates.push(f);
                 });
-            } else candidates.push(initialFormat);
+            } else {
+                candidates.push(initialFormat);
+            }
 
             candidates = unique(candidates);
 
@@ -1341,9 +1727,13 @@
 
             function attempt(index) {
                 if (!live(s)) return Promise.reject(new Error('cancelled'));
-                if (index >= candidates.length) return Promise.reject(new Error(attemptErrors[attemptErrors.length-1] || 'Не вдалося перевірити відеопотік'));
+
+                if (index >= candidates.length) {
+                    return Promise.reject(new Error(attemptErrors[attemptErrors.length-1] || 'Не вдалося перевірити відеопотік'));
+                }
 
                 var candidate = candidates[index];
+
                 setLoaderStatus(index === 0 ? 'Перевірка відеопотоку' : 'Перехід на ' + formatLabels[candidate]);
                 diagnostics.lastFormat = candidate;
 
@@ -1351,12 +1741,14 @@
                     return {format:candidate,url:url};
                 }).catch(function (err) {
                     if (isCancelled(err)) throw err;
+
                     attemptErrors.push(formatLabels[candidate] + ': ' + String(err.message || err));
 
                     if (automatic && index+1 < candidates.length) {
                         diagnostics.formatFallbacks++;
                         return attempt(index+1);
                     }
+
                     throw err;
                 });
             }
@@ -1376,6 +1768,7 @@
                 finish();
 
                 var first = payload(entry,chosenFormat,movie,result.url);
+
                 var list = all.filter(function (e) {
                     return e.season === entry.season && e.streams[chosenFormat];
                 }).map(function (e) {
@@ -1389,6 +1782,7 @@
                 L.Player.playlist(list);
             }).catch(function (err) {
                 if (!live(s)) return;
+
                 finish();
                 L.Noty.show(escape(err && err.message ? err.message : 'Не вдалося запустити відео'));
                 drawEntries();
@@ -1440,7 +1834,9 @@
             filter.render().find('.filter--search span').text('Пошук Lift');
 
             filter.onSearch = self.search;
-            filter.onBack = function () { self.start(); };
+            filter.onBack = function () {
+                self.start();
+            };
 
             filter.onSelect = function (type,a) {
                 if (job) job.abort();
@@ -1484,12 +1880,16 @@
                     if (root.Navigator.canmove('up')) root.Navigator.move('up');
                     else L.Controller.toggle('head');
                 },
-                down:function () { root.Navigator.move('down'); },
+                down:function () {
+                    root.Navigator.move('down');
+                },
                 left:function () {
                     if (root.Navigator.canmove('left')) root.Navigator.move('left');
                     else L.Controller.toggle('menu');
                 },
-                right:function () { root.Navigator.move('right'); },
+                right:function () {
+                    root.Navigator.move('right');
+                },
                 back:self.back
             });
 
@@ -1498,31 +1898,41 @@
 
         this.start = function () {
             if (destroyed) return;
+
             stopped = false;
 
             if (reload) {
                 reload = false;
                 if (selectedId) self.load();
                 else self.search();
-            } else if (all.length && !busy) drawEntries();
-            else self.activate();
+            } else if (all.length && !busy) {
+                drawEntries();
+            } else {
+                self.activate();
+            }
         };
 
-        this.render = function () { return explorer.render(); };
+        this.render = function () {
+            return explorer.render();
+        };
 
         this.back = function () {
             self.stop();
             L.Activity.backward();
         };
 
-        this.pause = function () { self.stop(); };
+        this.pause = function () {
+            self.stop();
+        };
 
         this.stop = function () {
             stopped = true;
             reload = reload || busy;
             busy = false;
+
             hideLoader();
             clearTimeout(timer);
+
             if (job) job.abort();
             if (infoSession) infoSession.abort();
         };
@@ -1530,10 +1940,12 @@
         this.destroy = function () {
             self.stop();
             destroyed = true;
+
             if (loader) {
                 loader.remove();
                 loader = null;
             }
+
             filter.destroy();
             scroll.destroy();
             explorer.destroy();
@@ -1562,77 +1974,19 @@
 
     function openSettings() {
         if (!L || !L.Activity || !L.Component) {
-            L.Noty.show('LIFT ще завантажується');
+            if (L && L.Noty) L.Noty.show('LIFT ще завантажується');
             return;
         }
 
+        /*
+         * Direct access is kept for debugging and external integrations.
+         * The normal entry point is the native Lampa Settings category.
+         */
         L.Activity.push({
             url:'',
             title:'LIFT',
             component:'lift_settings'
         });
-    }
-
-    /*
-     * Settings registration.
-     *
-     * SettingsApi may become available later than the plugin.
-     * We retry registration and also keep an in-catalogue entry.
-     */
-
-    function registerSettings() {
-        if (settingsRegistered) return true;
-        if (!L || !L.SettingsApi || typeof L.SettingsApi.addParam !== 'function') return false;
-
-        try {
-            L.SettingsApi.addParam({
-                component:'more',
-                param:{
-                    name:'lift_settings',
-                    type:'button'
-                },
-                field:{
-                    name:'LIFT',
-                    description:'Налаштування плагіна Lift',
-                    type:'button'
-                },
-                onChange:function () {
-                    openSettings();
-                }
-            });
-
-            settingsRegistered = true;
-            return true;
-        } catch (e) {
-            settingsRegistered = false;
-            return false;
-        }
-    }
-
-    function ensureSettingsRegistered() {
-        if (settingsRetryTimer) {
-            clearTimeout(settingsRetryTimer);
-            settingsRetryTimer = null;
-        }
-
-        settingsRetryCount = 0;
-
-        function retry() {
-            if (registerSettings()) {
-                settingsRetryTimer = null;
-                return;
-            }
-
-            settingsRetryCount++;
-
-            if (settingsRetryCount < 30) {
-                settingsRetryTimer = root.setTimeout(retry,1000);
-            } else {
-                settingsRetryTimer = null;
-            }
-        }
-
-        retry();
     }
 
     function install() {
@@ -1654,6 +2008,7 @@
             if (event.type !== 'complite' || !event.data || !event.data.movie) return;
 
             var render = event.object.activity.render();
+
             if (render.find('.view--lift').length) return;
 
             var button = root.$(
@@ -1671,8 +2026,12 @@
             });
 
             var sources = render.find('.buttons--container').first();
-            if (sources.length) sources.append(button);
-            else render.find('.view--torrent').first().after(button);
+
+            if (sources.length) {
+                sources.append(button);
+            } else {
+                render.find('.view--torrent').first().after(button);
+            }
         });
 
         root.LampaLift = {
@@ -1681,7 +2040,8 @@
             openSettings:openSettings,
             registerSettings:registerSettings,
             diagnostics:diagnosticReport,
-            settings:loadSettings
+            settings:loadSettings,
+            testConnection:testConnection
         };
     }
 
@@ -1691,13 +2051,17 @@
         L = root.Lampa;
 
         if (!L || !L.Listener || !root.$) {
-            if (++tries < 300) root.setTimeout(boot,100);
-            else root.lampa_lift_plugin = false;
+            if (++tries < 300) {
+                root.setTimeout(boot,100);
+            } else {
+                root.lampa_lift_plugin = false;
+            }
             return;
         }
 
-        if (root.appready) install();
-        else {
+        if (root.appready) {
+            install();
+        } else {
             L.Listener.follow('app',function (e) {
                 if (e.type === 'ready' || e.type === 'start') {
                     install();
@@ -1705,10 +2069,6 @@
                 }
             });
 
-            /*
-             * Additional retries in case the Settings API is initialized
-             * after the app-ready event.
-             */
             root.setTimeout(function () {
                 if (installed) ensureSettingsRegistered();
             },1500);
