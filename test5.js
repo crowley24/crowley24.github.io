@@ -1,10 +1,10 @@
-/* Lift for Lampa v0.4.1 (Direct play button "Дивитись" + Settings for dubbing & quality priority). Standalone script. */
+/* Lift for Lampa v0.4.2 (Button shows resolved quality & dubbing + Settings priority). Standalone script. */
 (function (root) {
     'use strict';
 
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
-    var VERSION = '0.4.1';
+    var VERSION = '0.4.2';
 
     var SETTINGS_KEY_LANG = 'lift_pref_lang';
     var SETTINGS_KEY_QUALITY = 'lift_pref_quality';
@@ -177,6 +177,34 @@
         });
     }
 
+    function qualityTagFromHeight(h) {
+        h = Number(h) || 0;
+        if (h >= 2000) return '4K';
+        if (h >= 1350) return '2K';
+        if (h >= 1000) return '1080p';
+        if (h >= 680) return '720p';
+        if (h >= 460) return '480p';
+        return h ? h + 'p' : '';
+    }
+
+    function detectQualityFromManifest(text, format) {
+        if (!text) return '';
+        if (format === 'hls') {
+            var maxH = 0, re = /RESOLUTION=\d+x(\d+)/gi, m;
+            while ((m = re.exec(text))) {
+                var h = Number(m[1]) || 0;
+                if (h > maxH) maxH = h;
+            }
+            return qualityTagFromHeight(maxH);
+        }
+        var maxD = 0, reD = /height=["'](\d+)["']/gi, mD;
+        while ((mD = reD.exec(text))) {
+            var hd = Number(mD[1]) || 0;
+            if (hd > maxD) maxD = hd;
+        }
+        return qualityTagFromHeight(maxD);
+    }
+
     var core = {
         collectPlaylists: collectPlaylists,
         matchMovie: matchMovie,
@@ -198,11 +226,12 @@
 
     var L, discoveryCache, installed = false;
     var ICON = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor"></polygon></svg>';
-    var FORMAT_NAMES = { dash_vp9: 'DASH / VP9', dash_av1: 'DASH / AV1', hls: 'HLS' };
+    var FORMAT_NAMES = { dash_vp9: 'VP9', dash_av1: 'AV1', hls: 'HLS' };
     var HOST_TTL = 12 * 3600 * 1000;
     var CACHE_TTL = 5 * 60 * 1000;
     var responseCache = {};
     var manifestCache = {};
+    var cardPlanCache = {};
 
     function getPrefLang() {
         var v = L.Storage.get(SETTINGS_KEY_LANG, '');
@@ -420,19 +449,21 @@
         });
     }
 
-    function resolveStreamUrl(s, entry, format, timeout) {
+    function resolveStream(s, entry, format, timeout) {
         var baseUrl = entry.streams[format];
-        var cacheKey = 'url:' + format + ':' + baseUrl;
+        var cacheKey = 'res:' + format + ':' + baseUrl;
         var cached = manifestCache[cacheKey];
-        if (cached && Date.now() - cached.time < CACHE_TTL) return Promise.resolve(cached.url);
+        if (cached && Date.now() - cached.time < CACHE_TTL) return Promise.resolve(cached.value);
         var candidates = mediaCandidates(baseUrl, entry.mirrors);
         function next(i) {
             if (s.closed) return Promise.reject(new Error('cancelled'));
-            if (i >= candidates.length) return Promise.resolve(baseUrl);
-            return request(s, candidates[i], false, timeout || 2200).then(function (text) {
+            if (i >= candidates.length) return Promise.resolve({ url: baseUrl, quality: FORMAT_NAMES[format] || format });
+            return request(s, candidates[i], false, timeout || 2000).then(function (text) {
                 if (format === 'hls' ? !/^\s*#EXTM3U/.test(text) : !/<MPD[\s>]/.test(text)) throw new Error('invalid');
-                manifestCache[cacheKey] = { time: Date.now(), url: candidates[i] };
-                return candidates[i];
+                var q = detectQualityFromManifest(text, format) || FORMAT_NAMES[format] || format;
+                var val = { url: candidates[i], quality: q };
+                manifestCache[cacheKey] = { time: Date.now(), value: val };
+                return val;
             }).catch(function () { return next(i + 1); });
         }
         return next(0);
@@ -460,6 +491,86 @@
         };
     }
 
+    function movieCacheKey(movie) {
+        var title = String((movie && (movie.title || movie.name || movie.original_title || movie.original_name)) || '').trim();
+        var isTv = movie && (movie.media_type === 'tv' || (movie.media_type !== 'movie' && Boolean(movie.first_air_date || movie.original_name || (movie.name && !movie.title))));
+        return [movie && movie.source || 'tmdb', isTv ? 'tv' : 'movie', (movie && movie.id) || title, getPrefLang(), getPrefQuality()].join(':');
+    }
+
+    function resolveCardPlan(movie, s, probeQuality) {
+        var key = movieCacheKey(movie);
+        var cached = cardPlanCache[key];
+        if (cached && Date.now() - cached.time < CACHE_TTL) return Promise.resolve(cached.plan);
+
+        var title = String((movie && (movie.title || movie.name || movie.original_title || movie.original_name)) || '').trim();
+        if (!title) return Promise.resolve(null);
+
+        var isTv = movie.media_type === 'tv' || (movie.media_type !== 'movie' && Boolean(movie.first_air_date || movie.original_name || (movie.name && !movie.title)));
+        var choices = L.Storage.get('lift_choices_v2', {});
+        var cardKey = [movie.source || 'tmdb', isTv ? 'tv' : 'movie', movie.id || title].join(':');
+        var saved = (choices && choices[cardKey]) || {};
+        var savedId = /^\d+$/.test(String(saved.id)) ? saved.id : null;
+
+        function buildPlan(liftId, items) {
+            var entry = items && items[0];
+            if (!entry) return null;
+            var fmt = pickPrimaryFormat(entry);
+            var trackIdx = pickTrackIndex(entry.tracks);
+            var voice = trackIdx >= 0 && entry.tracks[trackIdx] ? entry.tracks[trackIdx].name : '';
+            return {
+                liftId: liftId,
+                items: items,
+                entry: entry,
+                format: fmt,
+                trackIndex: trackIdx,
+                quality: FORMAT_NAMES[fmt] || fmt,
+                voice: voice
+            };
+        }
+
+        var promise = savedId
+            ? api(s, '/playlist?id=' + encodeURIComponent(savedId), entries, true).then(function (items) { return buildPlan(savedId, items); })
+            : (function find(q) {
+                return api(s, '/search?q=' + encodeURIComponent(q), searchItems).then(function (items) {
+                    var original = movie.original_title || movie.original_name;
+                    if (matchMovie(items, movie) || !original || normalizeTitle(original) === normalizeTitle(q)) return items;
+                    return api(s, '/search?q=' + encodeURIComponent(original), searchItems).then(function (extra) {
+                        var ids = {};
+                        return items.concat(extra).filter(function (item) {
+                            if (ids[item.id]) return false;
+                            ids[item.id] = true;
+                            return true;
+                        });
+                    }).catch(function () { return items; });
+                });
+            })(title).then(function (items) {
+                var exact = matchMovie(items, movie);
+                if (!exact) return null;
+                choices[cardKey] = { id: exact.id };
+                L.Storage.set('lift_choices_v2', choices);
+                return api(s, '/playlist?id=' + encodeURIComponent(exact.id), entries, true).then(function (pl) {
+                    return buildPlan(exact.id, pl);
+                });
+            });
+
+        return promise.then(function (plan) {
+            if (!plan) return null;
+            if (!probeQuality) {
+                cardPlanCache[key] = { time: Date.now(), plan: plan };
+                return plan;
+            }
+            return resolveStream(s, plan.entry, plan.format, 1800).then(function (res) {
+                plan.url = res.url;
+                plan.quality = res.quality || plan.quality;
+                cardPlanCache[key] = { time: Date.now(), plan: plan };
+                return plan;
+            }).catch(function () {
+                cardPlanCache[key] = { time: Date.now(), plan: plan };
+                return plan;
+            });
+        }).catch(function () { return null; });
+    }
+
     function launchPlayer(first, list, tracks, trackIdx) {
         try {
             console.log('[Lift]', { pref: getPrefLang(), pick: trackIdx, tracks: tracks });
@@ -480,55 +591,15 @@
         }
 
         addToHistory(movie);
-        L.Noty.show('Пошук потоку...');
+        L.Noty.show('Запуск...');
 
         var s = session();
-        var cardKey = [movie.source || 'tmdb', 'movie', movie.id || title].join(':');
-        var choices = L.Storage.get('lift_choices_v2', {});
-        var saved = (choices && choices[cardKey]) || {};
-        var savedId = /^\d+$/.test(String(saved.id)) ? saved.id : null;
-
-        function startEntry(items) {
-            var entry = items[0];
-            if (!entry) { openComponent(movie); return; }
-            var fmt = pickPrimaryFormat(entry);
-            var trackIdx = pickTrackIndex(entry.tracks);
-            resolveStreamUrl(s, entry, fmt, 2200).then(function (url) {
-                var first = payload(entry, fmt, movie, url, trackIdx);
-                launchPlayer(first, [first], entry.tracks, trackIdx);
-            }).catch(function () {
-                var first = payload(entry, fmt, movie, entry.streams[fmt], trackIdx);
-                launchPlayer(first, [first], entry.tracks, trackIdx);
-            });
-        }
-
-        if (savedId) {
-            api(s, '/playlist?id=' + encodeURIComponent(savedId), entries, true)
-                .then(startEntry)
-                .catch(function () { openComponent(movie); });
-            return;
-        }
-
-        function find(q) { return api(s, '/search?q=' + encodeURIComponent(q), searchItems); }
-        find(title).then(function (items) {
-            var original = movie.original_title || movie.original_name;
-            if (matchMovie(items, movie) || !original || normalizeTitle(original) === normalizeTitle(title)) return items;
-            return find(original).then(function (extra) {
-                var ids = {};
-                return items.concat(extra).filter(function (item) {
-                    if (ids[item.id]) return false;
-                    ids[item.id] = true;
-                    return true;
-                });
-            }).catch(function () { return items; });
-        }).then(function (items) {
-            var exact = matchMovie(items, movie);
-            if (!exact) { openComponent(movie); return; }
-            choices[cardKey] = { id: exact.id };
-            L.Storage.set('lift_choices_v2', choices);
-            return api(s, '/playlist?id=' + encodeURIComponent(exact.id), entries, true).then(startEntry);
+        resolveCardPlan(movie, s, true).then(function (plan) {
+            if (!plan || !plan.entry) { openComponent(movie); return; }
+            var url = plan.url || plan.entry.streams[plan.format];
+            var first = payload(plan.entry, plan.format, movie, url, plan.trackIndex);
+            launchPlayer(first, [first], plan.entry.tracks, plan.trackIndex);
         }).catch(function () {
-            L.Noty.show('Не вдалося запустити напряму — відкриваю список');
             openComponent(movie);
         });
     }
@@ -712,13 +783,13 @@
             var chosenFormat = pickPrimaryFormat(entry);
             var trackIdx = pickTrackIndex(entry.tracks);
             var s = begin();
-            resolveStreamUrl(s, entry, chosenFormat, 2200).then(function (url) {
+            resolveStream(s, entry, chosenFormat, 2200).then(function (res) {
                 if (!live(s)) return;
                 finish();
-                var first = payload(entry, chosenFormat, movie, url, trackIdx);
+                var first = payload(entry, chosenFormat, movie, res.url, trackIdx);
                 var list = all.filter(function (e) { return e.season === entry.season; }).map(function (e) {
                     var fmt = pickPrimaryFormat(e);
-                    return payload(e, fmt, movie, e === entry ? url : undefined, trackIdx);
+                    return payload(e, fmt, movie, e === entry ? res.url : undefined, trackIdx);
                 });
                 if (list.length > 1) first.playlist = list;
                 launchPlayer(first, list, entry.tracks, trackIdx);
@@ -801,16 +872,45 @@
         });
     }
 
+    function injectStyles() {
+        try {
+            if (root.document.getElementById('lift-btn-style')) return;
+            var style = root.document.createElement('style');
+            style.id = 'lift-btn-style';
+            style.textContent = '.view--lift .lift-sub{display:block;font-size:11px;opacity:.8;line-height:1.15;max-width:190px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}';
+            root.document.head.appendChild(style);
+        } catch (_) {}
+    }
+
+    function setButtonLabel(button, quality, voice) {
+        if (!button || !button.length) return;
+        var label = [quality, voice].filter(Boolean).join(' · ') || 'Дивитись';
+        button.find('span').html('Дивитись<small class="lift-sub">' + escape(label) + '</small>');
+    }
+
     function addButton(render, movie) {
-        if (!render || !movie || render.find('.view--lift').length) return;
-        var button = root.$('<div class="full-start__button selector view--lift" data-subtitle="lift">' + ICON + '<span>Дивитись</span></div>');
-        button.on('hover:enter', function () { directPlay(movie); });
-        var anchor = render.find('.view--torrent').first();
-        if (anchor.length) anchor.after(button);
-        else {
-            var sources = render.find('.buttons--container, .full-start-new__buttons, .full-start__buttons').first();
-            if (sources.length) sources.prepend(button);
+        if (!render || !movie) return;
+        injectStyles();
+        var button = render.find('.view--lift');
+        if (!button.length) {
+            button = root.$('<div class="full-start__button selector view--lift" data-subtitle="lift">' + ICON + '<span>Дивитись</span></div>');
+            button.on('hover:enter', function () { directPlay(movie); });
+            var anchor = render.find('.view--torrent').first();
+            if (anchor.length) anchor.after(button);
+            else {
+                var sources = render.find('.buttons--container, .full-start-new__buttons, .full-start__buttons').first();
+                if (sources.length) sources.prepend(button);
+            }
         }
+        var prefQ = getPrefQuality().toUpperCase();
+        var prefL = getPrefLang().toUpperCase();
+        setButtonLabel(button, prefQ, prefL);
+
+        var s = session();
+        resolveCardPlan(movie, s, true).then(function (plan) {
+            if (!plan || !render.closest('body').length) return;
+            setButtonLabel(button, plan.quality, plan.voice || prefL);
+        }).catch(function () {});
     }
 
     function registerSettings() {
@@ -840,6 +940,7 @@
                 },
                 onChange: function (value) {
                     L.Storage.set(SETTINGS_KEY_LANG, value);
+                    cardPlanCache = {};
                 }
             });
 
@@ -861,6 +962,7 @@
                 },
                 onChange: function (value) {
                     L.Storage.set(SETTINGS_KEY_QUALITY, value);
+                    cardPlanCache = {};
                 }
             });
         } catch (_) {}
