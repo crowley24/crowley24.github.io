@@ -205,8 +205,7 @@
     }
     var core = {manifestMetadata: manifestMetadata, metadataLabel: metadataLabel, collectPlaylists: collectPlaylists, matchMovie: matchMovie, domains: domains, entries: entries, searchItems: searchItems, firstValid: firstValid, escape: escape, mediaCandidates: mediaCandidates, formatVoiceLabel: formatVoiceLabel};
     if (typeof module === 'object' && module.exports && !root.document) { module.exports = core; return; }
-    if (!root.document || root.lampa_lift_plugin) return;
-    root.lampa_lift_plugin = true;
+    if (!root.document || root.lampa_lift_plugin === 'installed') return;
 
     var L, discoveryCache, preferred = '', installed = false;
     function session() {
@@ -534,19 +533,29 @@
         L.Activity.push({url: '', title: 'Lift', component: 'lift', movie: movie,
             search: title, search_one: title, search_two: movie.original_title || movie.original_name || '', page: 1});
     }
+    function injectButton(event) {
+        if (!event || !event.object || !event.object.activity) return;
+        var data = event.data || event.object.activity.data;
+        var movie = data && data.movie;
+        if (!movie) return;
+        var render = event.object.activity.render();
+        if (!render || !render.length || render.find('.view--lift').length) return;
+        var button = root.$('<div class="full-start__button selector view--lift"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="currentColor"/></svg><span>Lift</span></div>');
+        button.on('hover:enter', function () { open(movie); });
+        var sources = render.find('.buttons--container, .full-start__buttons').first();
+        if (sources.length) sources.append(button);
+        else {
+            var anchor = render.find('.view--torrent, .button--play').last();
+            if (anchor.length) anchor.after(button);
+        }
+    }
     function install() {
         if (installed) return;
         installed = true;
+        root.lampa_lift_plugin = 'installed';
         L.Component.add('lift', Component);
         L.Listener.follow('full', function (event) {
-            if (event.type !== 'complite' || !event.data || !event.data.movie) return;
-            var render = event.object.activity.render();
-            if (render.find('.view--lift').length) return;
-            var button = root.$('<div class="full-start__button selector view--lift"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="currentColor"/></svg><span>Lift</span></div>');
-            button.on('hover:enter', function () { open(event.data.movie); });
-            var sources = render.find('.buttons--container').first();
-            if (sources.length) sources.append(button);
-            else render.find('.view--torrent').first().after(button);
+            if (event && (event.type === 'complite' || event.type === 'render')) injectButton(event);
         });
         root.LampaLift = {version: '0.2.4', open: open};
     }
