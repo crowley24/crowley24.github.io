@@ -1,10 +1,10 @@
-/* Lift for Lampa v0.4.0 (Direct play button "Дивитись" + Settings for dubbing & quality priority). Standalone script. */
+/* Lift for Lampa v0.4.1 (Direct play button "Дивитись" + Settings for dubbing & quality priority). Standalone script. */
 (function (root) {
     'use strict';
 
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
-    var VERSION = '0.4.0';
+    var VERSION = '0.4.1';
 
     var SETTINGS_KEY_LANG = 'lift_pref_lang';
     var SETTINGS_KEY_QUALITY = 'lift_pref_quality';
@@ -205,26 +205,29 @@
     var manifestCache = {};
 
     function getPrefLang() {
-        return L.Storage.get(SETTINGS_KEY_LANG, 'uk') || 'uk';
+        var v = L.Storage.get(SETTINGS_KEY_LANG, '');
+        if (!v && L.Storage.get) v = L.Storage.get('lift_settings_' + SETTINGS_KEY_LANG, '');
+        return v || 'uk';
     }
 
     function getPrefQuality() {
-        return L.Storage.get(SETTINGS_KEY_QUALITY, '4k') || '4k';
+        var v = L.Storage.get(SETTINGS_KEY_QUALITY, '');
+        if (!v && L.Storage.get) v = L.Storage.get('lift_settings_' + SETTINGS_KEY_QUALITY, '');
+        return v || '4k';
     }
 
     function getFormatOrder() {
         var q = getPrefQuality();
         if (q === '1080') return ['hls', 'dash_vp9', 'dash_av1'];
-        // 4k / 2k
         return ['dash_vp9', 'dash_av1', 'hls'];
     }
 
     function isUkrainian(name) {
-        return /(?:^|[\s(/[\-_])(ua|ukr|uk|укр|україн\w*)(?:$|[\s)/\]\-_,:])|🇺🇦/i.test(name);
+        return /(?:^|[\s(/[\-_])(ua|ukr|uk|укр|україн\w*|украин\w*)(?:$|[\s)/\]\-_,:])|🇺🇦/i.test(String(name || ''));
     }
 
     function isEnglish(name) {
-        return /(?:^|[\s(/[\-_])(eng|en|original|ориг\w*|англ\w*)(?:$|[\s)/\]\-_,:])/i.test(name);
+        return /(?:^|[\s(/[\-_])(eng|en|original|ориг\w*|англ\w*)(?:$|[\s)/\]\-_,:])/i.test(String(name || ''));
     }
 
     function trackScore(name, prefLang) {
@@ -244,7 +247,6 @@
             else if (ua) langBonus = 100;
             else langBonus = 50;
         } else {
-            // ru
             if (ru) langBonus = 300;
             else if (ua) langBonus = 100;
             else langBonus = 50;
@@ -447,6 +449,7 @@
             season: entry.season,
             episode: entry.episode,
             voice: activeTrack >= 0 && entry.tracks[activeTrack] ? entry.tracks[activeTrack].name : undefined,
+            audio_track: activeTrack >= 0 ? activeTrack : undefined,
             lift: { sid: sid(), hevc: hevc(), season: entry.season, episode: entry.episode },
             timeline: L.Timeline.view(hash, L.Timeline.link ? L.Timeline.link(movie, entry.season, entry.episode) : undefined),
             subtitles: entry.subtitles.map(function (sub) { return { url: sub.url, label: escape(sub.label) }; }),
@@ -457,7 +460,14 @@
         };
     }
 
-    // Прямий запуск фільму з картки без відкриття проміжного вікна
+    function launchPlayer(first, list, tracks, trackIdx) {
+        try {
+            console.log('[Lift]', { pref: getPrefLang(), pick: trackIdx, tracks: tracks });
+        } catch (_) {}
+        L.Player.play(first);
+        if (list && list.length) L.Player.playlist(list);
+    }
+
     function directPlay(movie) {
         if (!movie) return;
         var title = String(movie.title || movie.name || movie.original_title || movie.original_name || '').trim();
@@ -485,11 +495,10 @@
             var trackIdx = pickTrackIndex(entry.tracks);
             resolveStreamUrl(s, entry, fmt, 2200).then(function (url) {
                 var first = payload(entry, fmt, movie, url, trackIdx);
-                L.Player.play(first);
-                L.Player.playlist([first]);
+                launchPlayer(first, [first], entry.tracks, trackIdx);
             }).catch(function () {
                 var first = payload(entry, fmt, movie, entry.streams[fmt], trackIdx);
-                L.Player.play(first);
+                launchPlayer(first, [first], entry.tracks, trackIdx);
             });
         }
 
@@ -708,16 +717,16 @@
                 finish();
                 var first = payload(entry, chosenFormat, movie, url, trackIdx);
                 var list = all.filter(function (e) { return e.season === entry.season; }).map(function (e) {
-                    var fmt = e === entry ? chosenFormat : pickPrimaryFormat(e);
+                    var fmt = pickPrimaryFormat(e);
                     return payload(e, fmt, movie, e === entry ? url : undefined, trackIdx);
                 });
                 if (list.length > 1) first.playlist = list;
-                L.Player.play(first);
-                L.Player.playlist(list);
+                launchPlayer(first, list, entry.tracks, trackIdx);
             }).catch(function () {
                 if (!live(s)) return;
                 finish();
-                L.Player.play(payload(entry, chosenFormat, movie, entry.streams[chosenFormat], trackIdx));
+                var first = payload(entry, chosenFormat, movie, entry.streams[chosenFormat], trackIdx);
+                launchPlayer(first, [first], entry.tracks, trackIdx);
             });
         };
 
@@ -797,7 +806,7 @@
         var button = root.$('<div class="full-start__button selector view--lift" data-subtitle="lift">' + ICON + '<span>Дивитись</span></div>');
         button.on('hover:enter', function () { directPlay(movie); });
         var anchor = render.find('.view--torrent').first();
-        if (anchor.length) anchor.before(button);
+        if (anchor.length) anchor.after(button);
         else {
             var sources = render.find('.buttons--container, .full-start-new__buttons, .full-start__buttons').first();
             if (sources.length) sources.prepend(button);
@@ -828,6 +837,9 @@
                 field: {
                     name: 'Пріоритет дубляжу',
                     description: 'Яку озвучку обирати автоматично'
+                },
+                onChange: function (value) {
+                    L.Storage.set(SETTINGS_KEY_LANG, value);
                 }
             });
 
@@ -846,6 +858,9 @@
                 field: {
                     name: 'Пріоритет якості',
                     description: 'Бажана якість при прямому запуску'
+                },
+                onChange: function (value) {
+                    L.Storage.set(SETTINGS_KEY_QUALITY, value);
                 }
             });
         } catch (_) {}
