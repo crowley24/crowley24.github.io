@@ -3,7 +3,7 @@
     'use strict';
     var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
     var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
-    var DASH_FORMATS = ['dash_av1', 'dash_vp9'];
+    var DASH_PRIORITY = ['dash_av1', 'dash_vp9'];
     var UK_FLAG = '\uD83C\uDDFA\uD83C\uDDE6';
     function unique(items) { return items.filter(function (x, i) { return items.indexOf(x) === i; }); }
     function escape(value) {
@@ -11,16 +11,16 @@
             return {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c];
         });
     }
-    function isUkrainianTrack(name) {
-        var raw = String(name || '').trim();
-        if (!raw) return false;
-        return /(?:^|[\s(/\[_-])(укр|ukr|ua|українськ[а-яіїєґ']*)/i.test(raw) || /ledoyen/i.test(raw);
+    function isUkrainianVoice(name) {
+        var value = String(name || '').trim();
+        if (!value) return false;
+        return /(?:^|[\s(/\[_-])(укр|ukr|ua|українськ[а-яіїєґ']*)/i.test(value) || /ledoyen/i.test(value);
     }
-    function formatVoiceLabel(name) {
-        var raw = String(name || '').trim();
-        if (!raw) return '';
-        if (raw.indexOf(UK_FLAG) >= 0) return raw;
-        return isUkrainianTrack(raw) ? raw + ' ' + UK_FLAG : raw;
+    function markUkrainianVoice(name) {
+        var value = String(name || '').trim();
+        if (!value) return '';
+        if (value.indexOf(UK_FLAG) >= 0) return value;
+        return isUkrainianVoice(value) ? value + ' ' + UK_FLAG : value;
     }
     function host(value) {
         var match = String(value || '').trim().match(/^(?:https:\/\/)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63})\/?$/i);
@@ -102,8 +102,7 @@
                 }),
                 // Names are indexed by physical stream index. APK's order is a display preference.
                 tracks: (Array.isArray(audio.names) ? audio.names : []).map(function (name) {
-                    var raw = String(name);
-                    return {name: formatVoiceLabel(raw), rawName: raw};
+                    return {name: markUkrainianVoice(name)};
                 })
             });
         }
@@ -203,9 +202,10 @@
         var bitrate = info.bitrate >= 10000 ? (info.bitrate / 1000000).toFixed(2).replace('.', ',') + ' Мбит/с' : Math.round(info.bitrate / 1000) + ' кбит/с';
         return 'до ' + info.width + '×' + info.height + ' · ' + (info.videoOnly ? 'видео ' : '') + 'до ' + bitrate;
     }
-    var core = {manifestMetadata: manifestMetadata, metadataLabel: metadataLabel, collectPlaylists: collectPlaylists, matchMovie: matchMovie, domains: domains, entries: entries, searchItems: searchItems, firstValid: firstValid, escape: escape, mediaCandidates: mediaCandidates, formatVoiceLabel: formatVoiceLabel};
+    var core = {manifestMetadata: manifestMetadata, metadataLabel: metadataLabel, collectPlaylists: collectPlaylists, matchMovie: matchMovie, domains: domains, entries: entries, searchItems: searchItems, firstValid: firstValid, escape: escape, mediaCandidates: mediaCandidates, markUkrainianVoice: markUkrainianVoice};
     if (typeof module === 'object' && module.exports && !root.document) { module.exports = core; return; }
-    if (!root.document || root.lampa_lift_plugin === 'installed') return;
+    if (!root.document || root.lampa_lift_plugin) return;
+    root.lampa_lift_plugin = true;
 
     var L, discoveryCache, preferred = '', installed = false;
     function session() {
@@ -298,7 +298,7 @@
             season: entry.season, episode: entry.episode,
             timeline: L.Timeline.view(hash, L.Timeline.link ? L.Timeline.link(movie, entry.season, entry.episode) : undefined),
             subtitles: entry.subtitles.map(function (sub) { return {url: sub.url, label: escape(sub.label)}; }),
-            translate: {tracks: entry.tracks.map(function (track) { return {name: escape(formatVoiceLabel(track.name)); }; })}
+            translate: {tracks: entry.tracks.map(function (track) { return {name: escape(markUkrainianVoice(track.name)); }; })}
         };
     }
     var formatLabels = {hls: 'HLS', dash_vp9: 'DASH / VP9', dash_av1: 'DASH / AV1'};
@@ -362,7 +362,7 @@
             if (seasons.indexOf(season) < 0) season = seasons[0];
             var available = unique([].concat.apply([], all.filter(function (e) { return e.season === season; }).map(function (e) { return Object.keys(e.streams); })));
             if (available.indexOf(format) < 0) {
-                var fallbackOrder = DASH_FORMATS.concat(['hls']);
+                var fallbackOrder = DASH_PRIORITY.concat(['hls']);
                 format = fallbackOrder.filter(function (f) { return available.indexOf(f) >= 0; })[0] || available[0];
             }
             filter.set('sort', available.map(function (f) { return {title: formatLabels[f], format: f, selected: f === format}; }));
@@ -380,7 +380,7 @@
                 var play = payload(entry, format, movie);
                 var details = [Number(play.timeline.percent) >= 90 ? 'Просмотрено' : '',
                     entry.season == null ? '' : entry.title, formatLabels[format]];
-                var voices = entry.tracks.map(function (t) { return formatVoiceLabel(t.name); }).filter(Boolean).join(' / ');
+                var voices = entry.tracks.map(function (t) { return markUkrainianVoice(t.name); }).filter(Boolean).join(' / ');
                 function detail(info) { return details.concat([metadataLabel(info), voices]).filter(Boolean).join(' · '); }
                 var key = renderingFormat + ':' + entry.streams[renderingFormat];
                 var cached = Object.prototype.hasOwnProperty.call(infoCache, key);
@@ -533,67 +533,19 @@
         L.Activity.push({url: '', title: 'Lift', component: 'lift', movie: movie,
             search: title, search_one: title, search_two: movie.original_title || movie.original_name || '', page: 1});
     }
-    function extractMovie(event) {
-        if (!event) return null;
-        if (event.data && event.data.movie) return event.data.movie;
-        if (event.object && event.object.activity && event.object.activity.data && event.object.activity.data.movie) {
-            return event.object.activity.data.movie;
-        }
-        if (event.object && event.object.movie) return event.object.movie;
-        return null;
-    }
-    function appendButtonTo(render, movie) {
-        if (!render || !render.length || render.find('.view--lift').length) return false;
-        var button = root.$('<div class="full-start__button selector view--lift"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="currentColor"/></svg><span>Lift</span></div>');
-        button.on('hover:enter', function () { open(movie); });
-        var sources = render.find('.buttons--container, .full-start__buttons').first();
-        if (sources.length) {
-            sources.append(button);
-            return true;
-        }
-        var anchor = render.find('.view--torrent, .button--play').last();
-        if (anchor.length) {
-            anchor.after(button);
-            return true;
-        }
-        return false;
-    }
-    function injectButton(event) {
-        if (!event || !event.object || !event.object.activity) return;
-        var movie = extractMovie(event);
-        var render = event.object.activity.render();
-        if (!render || !render.length) return;
-        if (!movie) {
-            var active = L.Activity && L.Activity.active && L.Activity.active();
-            movie = active && active.movie;
-        }
-        if (!movie) return;
-        if (appendButtonTo(render, movie)) return;
-
-        var rootEl = render[0];
-        if (!rootEl || !root.MutationObserver || rootEl.__liftObserver) return;
-        var observer = new root.MutationObserver(function () {
-            if (appendButtonTo(render, movie) || render.find('.view--lift').length) {
-                observer.disconnect();
-                delete rootEl.__liftObserver;
-            }
-        });
-        rootEl.__liftObserver = observer;
-        observer.observe(rootEl, {childList: true, subtree: true});
-        setTimeout(function () {
-            if (rootEl.__liftObserver) {
-                observer.disconnect();
-                delete rootEl.__liftObserver;
-            }
-        }, 5000);
-    }
     function install() {
         if (installed) return;
         installed = true;
-        root.lampa_lift_plugin = 'installed';
         L.Component.add('lift', Component);
         L.Listener.follow('full', function (event) {
-            if (event && (event.type === 'complite' || event.type === 'render')) injectButton(event);
+            if (event.type !== 'complite' || !event.data || !event.data.movie) return;
+            var render = event.object.activity.render();
+            if (render.find('.view--lift').length) return;
+            var button = root.$('<div class="full-start__button selector view--lift"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="currentColor"/></svg><span>Lift</span></div>');
+            button.on('hover:enter', function () { open(event.data.movie); });
+            var sources = render.find('.buttons--container').first();
+            if (sources.length) sources.append(button);
+            else render.find('.view--torrent').first().after(button);
         });
         root.LampaLift = {version: '0.2.4', open: open};
     }
