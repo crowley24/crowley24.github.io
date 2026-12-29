@@ -1,654 +1,550 @@
-(function () {  
-    'use strict';  
-  
-    /**  
-     * ПЕРЕМІННІ ТА КЕШУВАННЯ  
-     */  
-    var pluginPath = 'https://crowley24.github.io/Icons/';  
-    var detailsCache = {};  
-    var currentActiveId = null;  
-  
-    var settings_list = [  
-        { id: 'tv_interface_ui_anim', default: true },  
-        { id: 'tv_interface_ui_anim_effect', default: 'smooth_zoom' },  
-        { id: 'tv_interface_badge_anim', default: 'pulse' },  
-        { id: 'tv_interface_logo_quality', default: 'original' },  
-        { id: 'tv_interface_show_tagline', default: true },  
-        { id: 'tv_interface_blocks_gap', default: '8px' },  
-        { id: 'tv_interface_ratings_size', default: '0.45em' },  
-        { id: 'tv_interface_studios', default: true },  
-        { id: 'tv_interface_slideshow', default: true },  
-        { id: 'tv_interface_slideshow_duration', default: 8000 },  
-        { id: 'tv_interface_slideshow_quality', default: 'w1280' },  
-        { id: 'tv_interface_trailer_bg', default: false },  
-        { id: 'tv_interface_trailer_blur', default: '0' },  
-        { id: 'tv_interface_trailer_zoom', default: '0' }  
-    ];  
-  
-    settings_list.forEach(function (opt) {  
-        if (Lampa.Storage.get(opt.id, 'unset') === 'unset') {  
-            Lampa.Storage.set(opt.id, opt.default);  
-        }  
-    });  
-  
-    var ratingIcons = {  
-        tmdb: 'https://upload.wikimedia.org/wikipedia/commons/8/89/Tmdb.new.logo.svg',  
-        cub: 'https://raw.githubusercontent.com/yumata/lampa/9381985ad4371d2a7d5eb5ca8e3daf0f32669eb7/img/logo-icon.svg'  
-    };  
-  
-    function isImageDark(imgSrc, callback) {  
-        var img = new Image();  
-        img.crossOrigin = 'Anonymous';  
-        img.onload = function () {  
-            try {  
-                var canvas = document.createElement('canvas');  
-                var ctx = canvas.getContext('2d');  
-                canvas.width = 40;  
-                canvas.height = 40;  
-                ctx.drawImage(img, 0, 0, 40, 40);  
-  
-                var imgData = ctx.getImageData(0, 0, 40, 40);  
-                var data = imgData.data;  
-                var totalBrightness = 0;  
-                var hasColor = false;  
-                var count = 0;  
-  
-                for (var i = 0; i < data.length; i += 4) {  
-                    var alpha = data[i + 3];  
-                    if (alpha > 50) {  
-                        var r = data[i], g = data[i + 1], b = data[i + 2];  
-                        var brightness = (r * 299 + g * 587 + b * 114) / 1000;  
-                        totalBrightness += brightness;  
-                        count++;  
-                        if ((Math.max(r, g, b) - Math.min(r, g, b)) > 30) hasColor = true;  
-                    }  
-                }  
-  
-                var avgBrightness = count > 0 ? (totalBrightness / count) : 255;  
-                callback((avgBrightness < 110) && !hasColor);  
-            } catch (e) {  
-                callback(false);  
-            }  
-        };  
-        img.onerror = function () { callback(false); };  
-        img.src = imgSrc;  
-    }  
-        function applyStyles() {  
-        var style = document.getElementById('tv-interface-styles');  
-        if (!style) {  
-            style = document.createElement('style');  
-            style.id = 'tv-interface-styles';  
-            document.head.appendChild(style);  
-        }  
-  
-        var isUIAnim = Lampa.Storage.get('tv_interface_ui_anim');  
-        var animEffect = Lampa.Storage.get('tv_interface_ui_anim_effect', 'smooth_zoom');  
-        var badgeAnim = Lampa.Storage.get('tv_interface_badge_anim', 'pulse');  
-        var rSize = Lampa.Storage.get('tv_interface_ratings_size', '0.45em');  
-        var showTagline = Lampa.Storage.get('tv_interface_show_tagline');  
-        var blocksGap = Lampa.Storage.get('tv_interface_blocks_gap', '8px');  
-  
-        var css = '';  
-  
-        css += '@keyframes anim_smooth_zoom { 0% { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.94); } 100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } } ';  
-        css += '@keyframes anim_cine_slide { 0% { opacity: 0; transform: translate3d(0, 25px, 0); } 100% { opacity: 1; transform: translate3d(0, 0, 0); } } ';  
-        css += '@keyframes anim_luxury_fade { 0% { opacity: 0; transform: translate3d(0, 12px, 0) scale(1.03); } 100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } } ';  
-        css += '@keyframes anim_modern_shift { 0% { opacity: 0; transform: translate3d(-18px, 0, 0); } 100% { opacity: 1; transform: translate3d(0, 0, 0); } } ';  
-  
-        css += '@keyframes wave_cascade { 0% { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.9); } 100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } } ';  
-  
-        css += '@keyframes badge_anim_pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.08); } } ';  
-        css += '@keyframes badge_anim_breathe { 0%, 100% { transform: scale(1); opacity: 0.85; } 50% { transform: scale(1.04); opacity: 1; } } ';  
-        css += '@keyframes badge_anim_spin_slow { 0% { transform: rotate(0deg); } 25% { transform: rotate(2deg); } 75% { transform: rotate(-2deg); } 100% { transform: rotate(0deg); } } ';  
-        css += '@keyframes badge_anim_float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } } ';  
-  
-        css += '.full-start__reactions, [class*="reactions"] { display: none !important; } ';  
-        css += '.full-start-new__details, .full-start__info, .full-start__age, .full-start-new__age, .full-start__status, .full-start-new__status, [class*="age"], [class*="pg"], [class*="rating-count"], [class*="status"] { display:none !important; } ';  
-        css += '.full-start-new__right > div:first-child { display: none !important; } ';  
-        css += '.rate--tmdb, .rate--imdb, .rate--kp, .full-start__rates { display: none !important; } ';  
-        css += '.background { background: #000 !important; } ';  
-  
-        css += '.full-start-new { position: relative !important; will-change: auto; } ';  
-        css += '.full-start-new__poster { position: relative !important; background: #000; z-index: 1; } ';  
-        css += '.full-start-new__poster img { filter: none !important; width: 100% !important; height: auto !important; object-fit: contain !important; ';  
-        css += 'mask-image: linear-gradient(to bottom, #000 0%, #000 75%, transparent 100%) !important; -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 75%, transparent 100%) !important; } ';  
-  
-        css += '.full-start-new__right { background: none !important; z-index: 2 !important; display: flex !important; flex-direction: column !important; align-items: flex-start !important; padding: 20px !important; gap: ' + blocksGap + ' !important; position: relative !important; } ';  
-  
-        var chosenAnimName = 'anim_' + animEffect;  
-        var animTiming = 'cubic-bezier(0.16, 1, 0.3, 1)';  
-  
-        function getAnimRule(delay) {  
-            if (!isUIAnim) return 'opacity: 1 !important;';  
-            return 'animation: ' + chosenAnimName + ' 0.45s ' + animTiming + ' ' + delay + ' forwards; opacity: 0; will-change: transform, opacity;';  
-        }  
-  
-        css += '.studio-header-brand { ' + getAnimRule('0.0s') + ' order: 1; width: 100%; display: flex; justify-content: flex-start; align-items: center; margin-bottom: -2px !important; } ';  
-        css += '.studio-header-brand img { height: 22px !important; width: auto; max-width: 130px; object-fit: contain; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.8)); opacity: 0.95; transition: opacity 0.3s ease; } ';  
-        css += '.studio-header-brand img.is-dark-logo { filter: brightness(0) invert(1) drop-shadow(0 2px 4px rgba(0,0,0,0.8)) !important; } ';  
-  
-        css += '.full-start-new__title { min-height: 60px; position: relative; font-size: 0 !important; color: transparent !important; ' + getAnimRule('0.08s') + ' width: 100% !important; display: flex !important; justify-content: flex-start !important; align-items: center !important; margin: 0 !important; order: 2; overflow: visible !important; } ';  
-        css += '.full-start-new__title img { height: auto !important; max-height: 100px !important; width: auto !important; max-width: 45vw !important; object-fit: contain !important; filter: drop-shadow(0 4px 12px rgba(0,0,0,0.7)); margin: 0 !important; opacity: 0; transition: opacity 0.3s ease-in-out; } ';  
-        css += '.full-start-new__title img.loaded { opacity: 1; } ';  
-  
-        css += '.quality-row-inline { position: absolute; top: 30px; right: 24px; z-index: 99; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none; } ';  
-  
-        css += '.full-start-new__tagline { ' + getAnimRule('0.15s') + ' display: ' + (showTagline ? 'block' : 'none') + ' !important; font-style: italic !important; font-size: 1em !important; margin: 0 !important; color: rgba(255,255,255,0.8) !important; text-align: left !important; order: 3; } ';  
-        css += '.plugin-meta-row { ' + getAnimRule('0.22s') + ' display: flex; justify-content: flex-start; align-items: center; flex-wrap: nowrap; gap: 10px; margin: 0 !important; font-size: calc(' + rSize + ' * 2.8); width: 100%; order: 4; color: rgba(255,255,255,0.85); font-family: "Inter", -apple-system, system-ui, sans-serif; } ';  
-  
-        var loopAnimName = badgeAnim !== 'none' ? 'badge_anim_' + badgeAnim : '';  
-        var loopDuration = badgeAnim === 'spin_slow' ? '4s' : (badgeAnim === 'breathe' ? '3s' : '2.5s');  
-  
-        css += '.wave-item { transform-origin: center center; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.3)); ';  
-        if (isUIAnim) {  
-            css += 'animation: wave_cascade 0.35s cubic-bezier(0.16, 1, 0.3, 1) 0.3s forwards; opacity: 0; will-change: transform, opacity;';  
-        } else if (badgeAnim !== 'none') {  
-            css += 'animation: ' + loopAnimName + ' ' + loopDuration + ' ease-in-out infinite; ';  
-        } else {  
-            css += 'opacity: 1 !important;';  
-        }  
-        css += '} ';  
-  
-        if (isUIAnim && badgeAnim !== 'none') {  
-            css += '.wave-item { animation: wave_cascade 0.35s cubic-bezier(0.16, 1, 0.3, 1) 0.3s forwards, ' + loopAnimName + ' ' + loopDuration + ' ease-in-out 0.65s infinite; opacity: 0; }';  
-        }  
-  
-        css += '.quality-row-inline .plugin-rating-item { display: flex; align-items: center; gap: 6px; font-weight: 700; color: #fff; font-size: 1.05em; padding: 2px 0; } ';  
-        css += '.quality-row-inline .plugin-rating-item img { height: 1.1em; width: auto; } ';  
-  
-        css += '.info-text-item { opacity: 0.9; font-weight: 500; font-size: 0.9em; white-space: nowrap; } ';  
-        css += '.info-separator { opacity: 0.35; font-size: 0.85em; margin: 0 -2px; } ';  
-        css += '.card-tweaks__buttons { ' + getAnimRule('0.3s') + ' width: 100% !important; display: flex !important; justify-content: flex-start !important; align-items: center !important; gap: 15px !important; margin-top: 15px !important; order: 5; } ';  
-  
-        css += '.full-start__background { will-change: opacity; transition: opacity 0.5s ease; } ';  
-  
-        // ===== ФОНОВИЙ ТРЕЙЛЕР (YouTube) — Зліва глухо, а права частина повністю відкрита для перегляду =====  
-        css += '.tvi-trailer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 0; opacity: 0; transition: opacity .5s ease; pointer-events: none; } ';  
-        css += '.tvi-trailer.display { opacity: 1; } ';  
-        css += '.tvi-trailer__yt { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: #000; overflow: hidden; display: flex; align-items: center; justify-content: center; z-index: 0; } ';  
-        css += '.tvi-trailer__iframe { width: 100%; height: 100%; pointer-events: none; } ';  
-        css += '.tvi-trailer__yt iframe { border: 0; width: 100%; height: 100%; flex-shrink: 0; pointer-events: none; will-change: transform; transition: transform .3s; opacity: 0.9; } ';  
-  
-        // Зліва та по краях темно, а середина і права сторона чисті й світлі  
-        css += '.tvi-trailer__overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; ';  
-        css += 'background: linear-gradient(90deg, #0f0f0f 0%, #0f0f0f 35%, rgba(15,15,15,0.85) 42%, rgba(15,15,15,0.2) 58%, rgba(15,15,15,0.1) 100%), ';  
-        css += 'linear-gradient(to top, #0f0f0f 0%, rgba(15,15,15,0.8) 25%, rgba(15,15,15,0.1) 50%, transparent 100%), ';  
-        css += 'linear-gradient(to bottom, #0f0f0f 0%, rgba(15,15,15,0.7) 20%, rgba(15,15,15,0.1) 45%, transparent 100%); } ';  
-  
-        style.textContent = css;  
+/* Lift for Lampa v0.2.4. Standalone script; no remote code or native bridge required. */
+(function (root) {
+    'use strict';
+    var DISCOVERY = 'https://borov.sourcecraft.site/domains/domains.txt';
+    var FALLBACK = 'twemd.ws\nfaphz.com\nlateremb.ws\nembandr.ws\nniteface.ws\ntfil.net';
+    var DASH_FORMATS = ['dash_av1', 'dash_vp9'];
+    function unique(items) { return items.filter(function (x, i) { return items.indexOf(x) === i; }); }
+    function escape(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+            return {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c];
+        });
+    }
+    function host(value) {
+        var match = String(value || '').trim().match(/^(?:https:\/\/)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63})\/?$/i);
+        return match ? match[1].toLowerCase() : '';
+    }
+    function domains(text) {
+        return unique(String(text || '').split(/\s+/).map(function (s) {
+            var h = host(s);
+            return h ? 'https://' + (h.indexOf('api.') === 0 ? h : 'api.' + h) : '';
+        }).filter(Boolean));
+    }
+    function mediaURL(value) {
+        if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return '';
+        try {
+            var u = new URL(value);
+            return u.hostname && !u.username && !u.password ? value : '';
+        } catch (_) { return ''; }
+    }
+    function mediaCandidates(url, mirrors) {
+        if (!mediaURL(url)) return [];
+        return unique([url].concat((Array.isArray(mirrors) ? mirrors : []).map(function (h) {
+            h = host(h);
+            return h ? url.replace(/^(https?:\/\/)[^/]+/, '$1' + h) : '';
+        }).filter(Boolean)));
+    }
+    function searchItems(data) {
+        if (!data || !Array.isArray(data.items)) throw new Error('Некорректный ответ поиска Lift');
+        return data.items.filter(function (x) {
+            return x && /^\d+$/.test(String(x.id)) && Number(x.id) > 0 && typeof x.name === 'string';
+        });
+    }
+    function normalizeTitle(value) {
+        var title = String(value || '').toLowerCase();
+        if (title.normalize) title = title.normalize('NFKC');
+        return title.replace(/ё/g, 'е').replace(/[\s.,:;!?"'«»“”‘’()\[\]{}\-–—_]+/g, ' ').trim();
+    }
+    function matchMovie(items, movie) {
+        var tv = movie.media_type === 'tv' || (movie.media_type !== 'movie' && Boolean(movie.first_air_date || movie.original_name || (movie.name && !movie.title)));
+        var year = String((tv ? movie.first_air_date : movie.release_date) || movie.year || '').slice(0, 4);
+        if (!/^[12]\d{3}$/.test(year)) return null;
+        var original = normalizeTitle(movie.original_title || movie.original_name);
+        var titles = unique([normalizeTitle(movie.title), normalizeTitle(movie.name), original].filter(Boolean));
+        var seen = {};
+        var exact = items.filter(function (item) {
+            // Lift IDs belong to its own catalogue; they are not TMDB IDs.
+            var knownType = (tv ? [3, 5, 7] : [1, 2, 6]).indexOf(Number(item.type)) >= 0;
+            if (!knownType || String(item.year) !== year || seen[item.id]) return false;
+            var itemOriginal = normalizeTitle(item.origin_name);
+            if (original && itemOriginal && original !== itemOriginal) return false;
+            var titleMatch = titles.indexOf(normalizeTitle(item.name)) >= 0 || (itemOriginal && titles.indexOf(itemOriginal) >= 0);
+            if (!titleMatch) return false;
+            seen[item.id] = true;
+            return true;
+        });
+        return exact.length === 1 ? exact[0] : null;
+    }
+    function entries(data) {
+        if (!data || typeof data !== 'object') throw new Error('Некорректный плейлист Lift');
+        var result = [];
+        function add(item, season) {
+            if (!item || typeof item !== 'object') return;
+            var streams = {};
+            ['hls', 'dash_vp9', 'dash_av1'].forEach(function (key) {
+                var url = mediaURL((item.streams || {})[key]);
+                if (url) streams[key] = url;
+            });
+            if (!Object.keys(streams).length) return;
+            var audio = item.audio || {};
+            result.push({
+                key: String(item.video_key || item.id || ''),
+                title: String(item.title || data.title || 'Lift'),
+                season: season,
+                episode: season == null ? null : String(item.episode == null ? '' : item.episode),
+                label: String(item.episode_label || item.episode || ''),
+                streams: streams,
+                mirrors: Array.isArray(data.video_domains) ? data.video_domains : [],
+                subtitles: (Array.isArray(item.cc) ? item.cc : []).filter(function (s) { return s && mediaURL(s.url); }).map(function (s) {
+                    return {label: String(s.name || 'Субтитры'), url: s.url};
+                }),
+                // Names are indexed by physical stream index. APK's order is a display preference.
+                tracks: (Array.isArray(audio.names) ? audio.names : []).map(function (name) { return {name: String(name)}; })
+            });
         }
-  
-    function getRatingColor(val) {  
-        var n = parseFloat(val);  
-        if (n >= 7.5) return '#2ecc71';  
-        if (n >= 6) return '#feca57';  
-        if (n > 0) return '#ff4d4d';  
-        return '#fff';  
-    }  
-  
-    function formatTime(mins) {  
-        if (!mins) return '';  
-        var h = Math.floor(mins / 60);  
-        var m = mins % 60;  
-        return (h > 0 ? h + 'г ' : '') + m + 'хв';  
-    }  
-  
-    function getCubRating(e) {  
-        if (!e.data || !e.data.reactions || !e.data.reactions.result) return null;  
-        var reactionCoef = { fire: 10, nice: 7.5, think: 5, bore: 2.5, shit: 0 };  
-        var sum = 0, cnt = 0;  
-        e.data.reactions.result.forEach(function (r) {  
-            if (r.counter) { sum += (r.counter * reactionCoef[r.type]); cnt += r.counter; }  
-        });  
-        if (cnt >= 5) {  
-            var isTv = e.object.method === 'tv', avg = isTv ? 7.4 : 6.5, m = isTv ? 50 : 150;  
-            return ((avg * m + sum) / (m + cnt)).toFixed(1);  
-        }  
-        return null;  
-    }  
-  
-    function renderMeta(container, e) {  
-        container.find('.plugin-meta-row').remove();  
-  
-        var sep = '<span class="info-separator">•</span>';  
-        var $metaRow = $('<div class="plugin-meta-row"></div>');  
-  
-        var year = (e.data.movie.release_date || e.data.movie.first_air_date || '').substring(0, 4);  
-        if (year) $metaRow.append('<div class="info-text-item">' + year + '</div>');  
-  
-        var country = '';  
-        if (e.data.movie.production_countries && e.data.movie.production_countries.length > 0) {  
-            country = e.data.movie.production_countries[0].name || e.data.movie.production_countries[0].iso_3166_1;  
-        } else if (e.data.movie.origin_country && e.data.movie.origin_country.length > 0) {  
-            country = e.data.movie.origin_country[0];  
-        }  
-  
-        if (country) {  
-            if ($metaRow.children().length > 0) $metaRow.append(sep);  
-            $metaRow.append('<div class="info-text-item">' + country + '</div>');  
-        }  
-  
-        var runtime = e.data.movie.runtime || (e.data.movie.episode_run_time ? e.data.movie.episode_run_time[0] : 0);  
-        if (runtime) {  
-            if ($metaRow.children().length > 0) $metaRow.append(sep);  
-            $metaRow.append('<div class="info-text-item">' + formatTime(runtime) + '</div>');  
-        }  
-  
-        if (e.data.movie.genres && e.data.movie.genres.length > 0) {  
-            if ($metaRow.children().length > 0) $metaRow.append(sep);  
-            var genres = e.data.movie.genres.slice(0, 2).map(function (g) { return g.name; }).join(', ');  
-            $metaRow.append('<div class="info-text-item">' + genres + '</div>');  
-        }  
-  
-        container.append($metaRow);  
-    }  
-  
-    function applyMovieDetailsData(data, movie, $render) {  
-        if (data.images && data.images.logos && data.images.logos.length > 0) {  
-            var lang = Lampa.Storage.get('language') || 'uk';  
-            var logo = data.images.logos.filter(function (l) { return l.iso_639_1 === lang; })[0] ||  
-                       data.images.logos.filter(function (l) { return l.iso_639_1 === 'en'; })[0] ||  
-                       data.images.logos[0];  
-  
-            if (logo) {  
-                var logoUrl = Lampa.TMDB.image('/t/p/original' + logo.file_path.replace('.svg', '.png'));  
-                var $titleContainer = $render.find('.full-start-new__title');  
-  
-                var tempImg = new Image();  
-                tempImg.onload = function () {  
-                    $titleContainer.html('<img src="' + logoUrl + '">');  
-                    setTimeout(function () {  
-                        $titleContainer.find('img').addClass('loaded');  
-                    }, 20);  
-                };  
-                tempImg.src = logoUrl;  
-            }  
-        }  
-  
-        if (Lampa.Storage.get('tv_interface_studios')) {  
-            $render.find('.studio-header-brand').remove();  
-            var studio = null;  
-  
-            if (data.networks && data.networks.length > 0) {  
-                studio = data.networks.find(function (n) { return n.logo_path; });  
-            }  
-            if (!studio && data.production_companies && data.production_companies.length > 0) {  
-                studio = data.production_companies.find(function (c) { return c.logo_path; });  
-            }  
-  
-            if (studio && studio.logo_path) {  
-                var studioLogoUrl = Lampa.TMDB.image('/t/p/w200' + studio.logo_path);  
-                var $brand = $('<div class="studio-header-brand"><img src="' + studioLogoUrl + '" alt="' + (studio.name || '') + '"></div>');  
-                var $img = $brand.find('img');  
-  
-                $img.on('error', function () { $brand.remove(); });  
-                isImageDark(studioLogoUrl, function (isDark) { if (isDark) $img.addClass('is-dark-logo'); });  
-                $render.find('.full-start-new__title').before($brand);  
-            }  
-        }  
-    }  
-  
-    function loadMovieDetails(movie, $render) {  
-        var movieId = movie.id;  
-        currentActiveId = movieId;  
-  
-        if (detailsCache[movieId]) {  
-            applyMovieDetailsData(detailsCache[movieId], movie, $render);  
-            return;  
-        }  
-  
-        var type = (movie.name || movie.first_air_date) ? 'tv' : 'movie';  
-        var url = 'https://api.themoviedb.org/3/' + type + '/' + movieId + '?api_key=' + Lampa.TMDB.key() + '&append_to_response=images&include_image_language=uk,en,null';  
-  
-        $.ajax({  
-            url: url,  
-            type: 'GET',  
-            dataType: 'json',  
-            success: function (data) {  
-                if (currentActiveId !== movieId) return;  
-                detailsCache[movieId] = data;  
-                applyMovieDetailsData(data, movie, $render);  
-            }  
-        });  
-    }  
-  
-    /**  
-     * ФОНОВИЙ ТРЕЙЛЕР (YouTube)  
-     */  
-    function pickTrailer(data) {  
-        var vids = data.videos || (data.movie && data.movie.videos) || (data.tv && data.tv.videos);  
-        if (!vids || !vids.results || !vids.results.length) return null;  
-  
-        var items = vids.results.map(function (v) {  
-            return {  
-                id: v.key,  
-                code: v.iso_639_1,  
-                time: new Date(v.published_at).getTime(),  
-                name_orig: (v.name || '').toLowerCase()  
-            };  
-        }).sort(function (a, b) { return b.time - a.time; });  
-  
-        var myLang = items.filter(function (n) { return n.code === Lampa.Storage.field('tmdb_lang'); });  
-        var enLang = items.filter(function (n) { return n.code === 'en' && myLang.indexOf(n) === -1; });  
-        var all = myLang.concat(enLang);  
-        if (!all.length) return null;  
-  
-        return all.find(function (n) {  
-            return n.name_orig.indexOf('official trailer') !== -1 ||  
-                   n.name_orig.indexOf('офіційний трейлер') !== -1 ||  
-                   n.name_orig.indexOf('официальный трейлер') !== -1;  
-        }) || all.find(function (n) {  
-            return n.name_orig.indexOf('trailer') !== -1 || n.name_orig.indexOf('трейлер') !== -1;  
-        }) || all[0];  
-    }  
-  
-    function startTrailer(e, $render, trailer) {  
-        var movie = e.data.movie || (e.object && e.object.card);  
-        var item_id = movie && movie.id;  
-        var $wrap = $('<div class="tvi-trailer"><div class="tvi-trailer__yt"><div class="tvi-trailer__iframe"></div><div class="tvi-trailer__overlay"></div></div></div>');  
-  
-        $render.find('.activity__body').prepend($wrap);  
-  
-        var player = null, destroyed = false, pollTimer = null;  
-  
-        var destroy = function () {  
-            if (destroyed) return;  
-            destroyed = true;  
-            clearInterval(pollTimer);  
-            try { if (player) player.destroy(); } catch (err) {}  
-            $wrap.remove();  
-            $render.find('.full-start__background').css('opacity', '');  
-        };  
-  
-        var stop = function (a) {  
-            if (a.type === 'destroy' && a.object.activity === e.object.activity) {  
-                destroy();  
-                Lampa.Listener.remove('activity', stop);  
-            }  
-        };  
-        Lampa.Listener.follow('activity', stop);  
-  
-        var initYT = function () {  
-            if (destroyed || (item_id && currentActiveId !== item_id)) return;  
-  
-            player = new window.YT.Player($wrap.find('.tvi-trailer__iframe')[0], {  
-                height: window.innerHeight,  
-                width: window.innerWidth,  
-                videoId: trailer.id,  
-                playerVars: {  
-                    controls: 0, autoplay: 1, mute: 1, disablekb: 1,  
-                    fs: 0, playsinline: 1, rel: 0, modestbranding: 1,  
-                    suggestedQuality: 'hd1080'  
-                },  
-                events: {  
-                    onReady: function (ev) {  
-                        var iframe = $(ev.target.getIframe());  
-                        var blur = parseInt(Lampa.Storage.get('tv_interface_trailer_blur')) || 0;  
-                        var zoom = Lampa.Storage.get('tv_interface_trailer_zoom') || '0';  
-                        if (blur > 0) iframe.css('filter', 'blur(' + blur + 'px)');  
-                        if (zoom !== '0') iframe.css('transform', 'scale(' + (1 + parseInt(zoom) / 100) + ') translateZ(0)');  
-                        ev.target.playVideo();  
-                    },  
-                    onStateChange: function (st) {  
-                        if (st.data === window.YT.PlayerState.PLAYING) {  
-                            setTimeout(function () {  
-                                if (destroyed || (item_id && currentActiveId !== item_id)) return;  
-                                $wrap.addClass('display');  
-                                $render.find('.full-start__background').css('opacity', '0');  
-                            }, 400);  
-                        }  
-                        if (st.data === window.YT.PlayerState.ENDED && !destroyed) {  
-                            st.target.playVideo();  
-                        }  
-                        if (st.data === window.YT.PlayerState.BUFFERING) {  
-                            st.target.setPlaybackQuality('hd1080');  
-                        }  
-                    },  
-                    onError: function () { destroy(); }  
-                }  
-            });  
-        };  
-  
-        if (window.YT && window.YT.Player) {  
-            initYT();  
-        } else {  
-            pollTimer = setInterval(function () {  
-                if (window.YT && window.YT.Player) { clearInterval(pollTimer); initYT(); }  
-            }, 100);  
-            if (!window.tvi_yt_loading) {  
-                window.tvi_yt_loading = true;  
-                Lampa.Utils.putScript(['https://www.youtube.com/iframe_api'], function () {});  
-            }  
-        }  
-    }  
-  
-    /**  
-     * СЛАЙДШОУ ФОНОВИХ ЗОБРАЖЕНЬ  
-     */  
-    function startSlideshow(e, $render) {  
-        if (!Lampa.Storage.get('tv_interface_slideshow')) return;  
-  
-        var movie = e.data.movie || (e.object && e.object.card);  
-        if (!movie || !movie.id) return;  
-  
-        var item_id = movie.id;  
-        var media_type = (movie.name || movie.first_air_date) ? 'tv' : 'movie';  
-        var current_lang = Lampa.Storage.field('tmdb_lang') || 'uk';  
-        var quality = Lampa.Storage.get('tv_interface_slideshow_quality') || 'w1280';  
-        var duration = parseInt(Lampa.Storage.get('tv_interface_slideshow_duration')) || 8000;  
-  
-        Lampa.Api.sources.tmdb.get(  
-            media_type + '/' + item_id + '/images?include_image_language=' + current_lang + ',xx,null,en',  
-            {},  
-            function (images_data) {  
-                if (currentActiveId !== item_id) return;  
-                if (!images_data || !images_data.backdrops || !images_data.backdrops.length) return;  
-  
-                var lang_b = [], clean_b = [], other_b = [];  
-                images_data.backdrops.forEach(function (b) {  
-                    var l = b.iso_639_1;  
-                    if (l === current_lang) lang_b.push(b);  
-                    else if (!l || l === 'xx' || l === 'null') clean_b.push(b);  
-                    else other_b.push(b);  
-                });  
-  
-                var final_b = [].concat(clean_b);  
-                if (final_b.length < 3) final_b = final_b.concat(lang_b);  
-                if (final_b.length < 3) {  
-                    other_b.sort(function (a, b) { return (b.vote_average || 0) - (a.vote_average || 0); });  
-                    final_b = final_b.concat(other_b);  
-                }  
-                final_b = final_b.slice(0, 15);  
-                if (final_b.length < 2) return;  
-  
-                if (window.tviRotationTimer) clearInterval(window.tviRotationTimer);  
-  
-                var idx = 0;  
-                var is_active = true;  
-  
-                window.tviRotationTimer = setInterval(function () {  
-                    if (!is_active || currentActiveId !== item_id) {  
-                        clearInterval(window.tviRotationTimer);  
-                        return;  
-                    }  
-  
-                    idx = (idx + 1) % final_b.length;  
-                    var url = Lampa.TMDB.image('t/p/' + quality + final_b[idx].file_path);  
-                    var $currentBg = $render.find('.full-start__background').last();  
-                    if (!$currentBg.length) return;  
-  
-                    var img = new Image();  
-                    img.onload = function () {  
-                        if (!is_active || currentActiveId !== item_id) return;  
-  
-                        var $newBg = $currentBg.clone();  
-                        $newBg.attr('src', url).css({  
-                            'opacity': '0',  
-                            'transition': 'opacity 1.5s ease-in-out',  
-                            'transform': 'translateZ(0)'  
-                        });  
-                        $currentBg.after($newBg);  
-                        $newBg[0].offsetHeight;  
-  
-                        $newBg.css('opacity', '1');  
-                        $currentBg.css({ 'transition': 'opacity 1.5s ease-in-out', 'opacity': '0' });  
-  
-                        setTimeout(function () {  
-                            if (!is_active) return;  
-                            $render.find('.full-start__background').not($newBg).remove();  
-                        }, 1550);  
-                    };  
-                    img.onerror = function () {};  
-                    img.src = url;  
-                }, duration);  
-  
-                var stop = function (a) {  
-                    if (a.type === 'destroy' && a.object.activity === e.object.activity) {  
-                        is_active = false;  
-                        clearInterval(window.tviRotationTimer);  
-                        Lampa.Listener.remove('activity', stop);  
-                    }  
-                };  
-                Lampa.Listener.follow('activity', stop);  
-            }  
-        );  
-    }  
-  
-    function init() {  
-        Lampa.Listener.follow('full', function (e) {  
-            if (e.type === 'destroy' || e.type === 'onBeforeDestroy') {  
-                currentActiveId = null;  
-                if (window.tviRotationTimer) {  
-                    clearInterval(window.tviRotationTimer);  
-                    window.tviRotationTimer = null;  
-                }  
-            }  
-  
-            if (e.type === 'complite' || e.type === 'complete') {  
-                applyStyles();  
-  
-                var movie = e.data.movie, $render = e.object.activity.render();  
-  
-                $render.find('.full-start-new__title').empty();  
-  
-                if (window.lampa_settings) window.lampa_settings.blur_poster = false;  
-  
-                renderMeta($render.find('.full-start-new__right'), e);  
-                loadMovieDetails(movie, $render);  
-  
-                var isTrailerBg = Lampa.Storage.get('tv_interface_trailer_bg');  
-                var trailer = isTrailerBg ? pickTrailer(e.data) : null;  
-  
-                if (trailer && Lampa.Manifest.app_digital >= 220) {  
-                    startTrailer(e, $render, trailer);  
-                } else {  
-                    startSlideshow(e, $render);  
-                }  
-  
-                var $body = $render.find('.full-start-new__body');  
-                var $buttons = $render.find('.full-start-new__buttons');  
-  
-                if ($body.length && $buttons.length && $render.find('.card-tweaks__buttons').length === 0) {  
-                    var $tweaksButtons = $('<div class="card-tweaks__buttons"></div>');  
-                    $buttons.detach().appendTo($tweaksButtons);  
-                    $tweaksButtons.insertAfter($body);  
-                }  
-  
-                var $mainContainer = $render.find('.full-start-new');  
-                if ($mainContainer.length === 0) $mainContainer = $render;  
-  
-                $mainContainer.find('.quality-row-inline').remove();  
-                var $qRow = $('<div class="quality-row-inline"></div>');  
-                $mainContainer.append($qRow);  
-  
-                var tmdb = parseFloat(e.data.movie.vote_average || 0).toFixed(1);  
-                if (tmdb > 0) {  
-                    var $tmdbItem = $('<div class="plugin-rating-item wave-item"><img src="' + ratingIcons.tmdb + '"> <span style="color:' + getRatingColor(tmdb) + '">' + tmdb + '</span></div>');  
-                    $qRow.append($tmdbItem);  
-                }  
-  
-                var cub = getCubRating(e);  
-                if (cub) {  
-                    var $cubItem = $('<div class="plugin-rating-item wave-item"><img src="' + ratingIcons.cub + '"> <span style="color:' + getRatingColor(cub) + '">' + cub + '</span></div>');  
-                    $qRow.append($cubItem);  
-                }  
-            }  
-        });  
-    }  
-  
-    function setupSettings() {  
-        Lampa.SettingsApi.addComponent({  
-            component: 'tv_interface',  
-            name: 'Інтерфейс картки (TV)',  
-            icon: '<svg height="36" viewBox="0 0 24 24" width="36" xmlns="http://www.w3.org/2000/svg"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z" fill="white"/></svg>'  
-        });  
-  
-        Lampa.SettingsApi.addParam({ component: 'tv_interface', param: { name: 'tv_interface_ui_anim', type: 'trigger', default: true }, field: { name: 'Плавна анімація появи елементів' }, onChange: applyStyles });  
-        Lampa.SettingsApi.addParam({  
-            component: 'tv_interface',  
-            param: {  
-                name: 'tv_interface_ui_anim_effect',  
-                type: 'select',  
-                values: {  
-                    'smooth_zoom': 'Apple Smooth Zoom (Рекомендовано)',  
-                    'cine_slide': 'Cinematic Slide Up',  
-                    'luxury_fade': 'Luxury Depth Fade',  
-                    'modern_shift': 'Modern Clean Shift'  
-                },  
-                default: 'smooth_zoom'  
-            },  
-            field: { name: 'Стиль анімації появи' },  
-            onChange: applyStyles  
-        });  
-        Lampa.SettingsApi.addParam({ component: 'tv_interface', param: { name: 'tv_interface_badge_anim', type: 'select', values: { 'none': 'Без анімації', 'pulse': 'Пульсація', 'breathe': 'Дихання', 'spin_slow': 'Гойдання', 'float': 'Підстрибування' }, default: 'pulse' }, field: { name: 'Анімація бейджів' }, onChange: applyStyles });  
-        Lampa.SettingsApi.addParam({ component: 'tv_interface', param: { name: 'tv_interface_show_tagline', type: 'trigger', default: true }, field: { name: 'Відображати слоган' }, onChange: applyStyles });  
-        Lampa.SettingsApi.addParam({ component: 'tv_interface', param: { name: 'tv_interface_blocks_gap', type: 'select', values: { '8px': 'Компактний', '12px': 'Стандартний', '18px': 'Просторий', '24px': 'Панорамний' }, default: '8px' }, field: { name: 'Відступи між блоками' }, onChange: applyStyles });  
-        Lampa.SettingsApi.addParam({ component: 'tv_interface', param: { name: 'tv_interface_ratings_size', type: 'select', values: { '0.4em': 'Дрібний', '0.45em': 'Звичайний', '0.5em': 'Великий', '0.55em': 'Дуже великий' }, default: '0.45em' }, field: { name: 'Розмір шрифту інфо-блоків' }, onChange: applyStyles });  
-        Lampa.SettingsApi.addParam({ component: 'tv_interface', param: { name: 'tv_interface_studios', type: 'trigger', default: true }, field: { name: 'Показувати логотип студії' } });  
-  
-        Lampa.SettingsApi.addParam({ component: 'tv_interface', param: { name: 'tv_interface_slideshow', type: 'trigger', default: true }, field: { name: 'Слайдшоу фонових зображень', description: 'Плавна зміна backdrops з TMDB на фоні картки' } });  
-        Lampa.SettingsApi.addParam({ component: 'tv_interface', param: { name: 'tv_interface_slideshow_duration', type: 'select', values: { 5000: '5 секунд', 8000: '8 секунд', 10000: '10 секунд', 15000: '15 секунд' }, default: 8000 }, field: { name: 'Інтервал зміни зображень' } });  
-        Lampa.SettingsApi.addParam({ component: 'tv_interface', param: { name: 'tv_interface_slideshow_quality', type: 'select', values: { w780: 'Стандартна (W780)', w1280: 'Висока (W1280)', original: 'Оригінал' }, default: 'w1280' }, field: { name: 'Якість зображень слайдшоу' } });  
-  
-        Lampa.SettingsApi.addParam({  
-            component: 'tv_interface',  
-            param: { name: 'tv_interface_trailer_bg', type: 'trigger', default: false },  
-            field: { name: 'Фоновий відеоряд (Трейлер)', description: 'Автоматично відтворювати трейлер YouTube на фоні без звуку замість слайдшоу' }  
-        });  
-        Lampa.SettingsApi.addParam({  
-            component: 'tv_interface',  
-            param: {  
-                name: 'tv_interface_trailer_blur',  
-                type: 'select',  
-                values: { '0': 'Вимкнено (0%)', '1': '1%', '2': '2%', '3': '3%', '4': '4%', '5': '5%', '10': '10%' },  
-                default: '0'  
-            },  
-            field: { name: 'Розмиття фонового відео', description: 'Ефект Blur для фонового плеєра' },  
-            onRender: function (item) {  
-                if (!Lampa.Storage.get('tv_interface_trailer_bg')) item.hide();  
-            }  
-        });  
-        Lampa.SettingsApi.addParam({  
-            component: 'tv_interface',  
-            param: {  
-                name: 'tv_interface_trailer_zoom',  
-                type: 'select',  
-                values: { '0': 'Вимкнено (0%)', '25': '25%', '33': '33%', '40': '40%', '45': '45%', '50': '50%' },  
-                default: '0'  
-            },  
-            field: { name: 'Масштабування відео', description: 'Збільшення відео для приховування чорних смуг' },  
-            onRender: function (item) {  
-                if (!Lampa.Storage.get('tv_interface_trailer_bg')) item.hide();  
-            }  
-        });  
-    }  
-  
-    function startPlugin() {  
-        applyStyles();  
-        setupSettings();  
-        init();  
-    }  
-  
-    if (window.appready) startPlugin();  
-    else Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') startPlugin(); });  
-})();
+        if (data.streams) add(data, null);
+        else if (Array.isArray(data.seasons)) data.seasons.forEach(function (s) {
+            if (s && Array.isArray(s.episodes) && /^\d+$/.test(String(s.season == null ? 1 : s.season))) {
+                s.episodes.forEach(function (e) { add(e, Number(s.season == null ? 1 : s.season)); });
+            }
+        });
+        if (!result.length) throw new Error('В плейлисте Lift нет доступных видео');
+        return result;
+    }
+    function firstValid(hosts, request, validate) {
+        return new Promise(function (resolve, reject) {
+            if (!hosts.length) return reject(new Error('Нет доступных серверов Lift'));
+            var remaining = hosts.length;
+            hosts.forEach(function (h) {
+                Promise.resolve().then(function () { return request(h); }).then(function (data) {
+                    resolve({host: h, value: validate(data)});
+                }).catch(function () {
+                    if (!--remaining) reject(new Error('Серверы Lift не ответили. Попробуйте позже.'));
+                });
+            });
+        });
+    }
+    function collectPlaylists(hosts, request, validate) {
+        return Promise.all(hosts.map(function (h) {
+            return Promise.resolve().then(function () { return request(h); }).then(function (data) {
+                return {host: h, value: validate(data)};
+            }).catch(function () { return null; });
+        })).then(function (responses) {
+            responses = responses.filter(Boolean);
+            if (!responses.length) throw new Error('Серверы Lift не ответили. Попробуйте позже.');
+            var merged = {}, best = responses[0];
+            function hasDash(streams) {
+                return Boolean(streams && (streams.dash_av1 || streams.dash_vp9));
+            }
+            function richer(a, b) {
+                var ar = [hasDash(a.streams) ? 1 : 0, a.streams.dash_av1 ? 1 : 0, Object.keys(a.streams).length, a.tracks.length, a.subtitles.length];
+                var br = [hasDash(b.streams) ? 1 : 0, b.streams.dash_av1 ? 1 : 0, Object.keys(b.streams).length, b.tracks.length, b.subtitles.length];
+                for (var i = 0; i < ar.length; i++) if (ar[i] !== br[i]) return ar[i] > br[i];
+                return false;
+            }
+            responses.forEach(function (response) {
+                if (response.value.length > best.value.length) best = response;
+                response.value.forEach(function (entry) {
+                    var key = entry.season == null ? 'movie' : entry.season + ':' + (entry.episode || entry.key);
+                    // Keep URLs, audio/subtitles and CDN mirrors from the same response together.
+                    if (!merged[key] || richer(entry, merged[key])) merged[key] = entry;
+                });
+            });
+            var result = Object.keys(merged).map(function (key) { return merged[key]; });
+            result.sort(function (a, b) {
+                if (a.season !== b.season) return Number(a.season) - Number(b.season);
+                var ae = Number(a.episode), be = Number(b.episode);
+                if (a.episode && b.episode && isFinite(ae) && isFinite(be) && ae !== be) return ae - be;
+                return String(a.episode || '').localeCompare(String(b.episode || ''));
+            });
+            return {host: best.host, value: result};
+        });
+    }
+    function manifestMetadata(text, format) {
+        var variants = [];
+        function add(width, height, bandwidth) {
+            var w = Number(width), h = Number(height), b = Number(bandwidth);
+            if (isFinite(w) && isFinite(h) && isFinite(b) && w > 0 && h > 0 && b > 0) {
+                variants.push({width: w, height: h, bitrate: b, videoOnly: format !== 'hls'});
+            }
+        }
+        if (format === 'hls') {
+            if (!/^\s*#EXTM3U/.test(text)) return null;
+            String(text).split(/\r?\n/).forEach(function (line) {
+                if (line.indexOf('#EXT-X-STREAM-INF:') !== 0) return;
+                var attrs = {}, m, re = /([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g;
+                while ((m = re.exec(line.slice(18)))) attrs[m[1]] = m[2] == null ? m[3] : m[2];
+                var size = /^(\d+)x(\d+)$/i.exec(attrs.RESOLUTION || '');
+                if (size) add(size[1], size[2], attrs.BANDWIDTH);
+            });
+        } else if (root.DOMParser) {
+            var doc = new root.DOMParser().parseFromString(text, 'application/xml');
+            if (doc.getElementsByTagName('parsererror').length) return null;
+            var reps = doc.getElementsByTagNameNS('*', 'Representation');
+            for (var i = 0; i < reps.length; i++) {
+                var rep = reps[i], adaptation = rep.parentNode;
+                var mime = rep.getAttribute('mimeType') || adaptation.getAttribute('mimeType') || '';
+                var type = rep.getAttribute('contentType') || adaptation.getAttribute('contentType') || '';
+                if (type !== 'video' && mime.indexOf('video/') !== 0) continue;
+                add(rep.getAttribute('width') || adaptation.getAttribute('width'),
+                    rep.getAttribute('height') || adaptation.getAttribute('height'), rep.getAttribute('bandwidth'));
+            }
+        }
+        variants.sort(function (a, b) { return b.width * b.height - a.width * a.height || b.bitrate - a.bitrate; });
+        return variants[0] || null;
+    }
+    function metadataLabel(info) {
+        if (!info) return '';
+        var bitrate = info.bitrate >= 10000 ? (info.bitrate / 1000000).toFixed(2).replace('.', ',') + ' Мбит/с' : Math.round(info.bitrate / 1000) + ' кбит/с';
+        return 'до ' + info.width + '×' + info.height + ' · ' + (info.videoOnly ? 'видео ' : '') + 'до ' + bitrate;
+    }
+    var core = {manifestMetadata: manifestMetadata, metadataLabel: metadataLabel, collectPlaylists: collectPlaylists, matchMovie: matchMovie, domains: domains, entries: entries, searchItems: searchItems, firstValid: firstValid, escape: escape, mediaCandidates: mediaCandidates};
+    if (typeof module === 'object' && module.exports && !root.document) { module.exports = core; return; }
+    if (!root.document || root.lampa_lift_plugin) return;
+    root.lampa_lift_plugin = true;
+
+    var L, discoveryCache, preferred = '', installed = false;
+    function session() {
+        var s = {closed: false, pending: []};
+        s.abort = function () {
+            s.closed = true;
+            s.pending.slice().forEach(function (xhr) { xhr.abort(); });
+            s.pending = [];
+        };
+        return s;
+    }
+    function request(s, url, json, timeout) {
+        return new Promise(function (resolve, reject) {
+            if (s.closed) return reject(new Error('cancelled'));
+            var xhr = new XMLHttpRequest();
+            s.pending.push(xhr);
+            function finish(error, value) {
+                var i = s.pending.indexOf(xhr);
+                if (i >= 0) s.pending.splice(i, 1);
+                if (error) reject(error); else resolve(value);
+            }
+            xhr.open('GET', url, true);
+            xhr.timeout = timeout || 10000;
+            xhr.onload = function () {
+                if (s.closed) return finish(new Error('cancelled'));
+                if (xhr.status < 200 || xhr.status >= 300) return finish(new Error('HTTP ' + xhr.status));
+                try { finish(null, json ? JSON.parse(xhr.responseText) : xhr.responseText); }
+                catch (_) { finish(new Error('Некорректный ответ Lift')); }
+            };
+            xhr.onerror = xhr.ontimeout = xhr.onabort = function () { finish(new Error('Сеть недоступна')); };
+            xhr.send();
+        });
+    }
+    function discover(s) {
+        if (!discoveryCache) {
+            var saved = L.Storage.get('lift_domains_v1', {});
+            if (saved && Date.now() - saved.time < 86400000 && Array.isArray(saved.hosts)) discoveryCache = saved;
+        }
+        if (discoveryCache && Date.now() - discoveryCache.time < 86400000) return Promise.resolve(domains(discoveryCache.hosts.join('\n')));
+        return request(s, DISCOVERY, false, 4000).then(function (text) {
+            var found = domains(text);
+            if (!found.length) throw new Error('empty discovery');
+            discoveryCache = {time: Date.now(), hosts: found};
+            L.Storage.set('lift_domains_v1', discoveryCache);
+            return found;
+        }).catch(function () { return []; });
+    }
+    function api(s, path, validate, collect) {
+        return discover(s).then(function (found) {
+            if (s.closed) throw new Error('cancelled');
+            var hosts = unique((preferred ? [preferred] : []).concat(found, domains(FALLBACK)));
+            // A separate group lets us cancel losing mirrors without cancelling the UI session.
+            var group = session();
+            var abortGroup = {abort: group.abort};
+            s.pending.push(abortGroup);
+            function cleanup() {
+                group.abort();
+                var i = s.pending.indexOf(abortGroup);
+                if (i >= 0) s.pending.splice(i, 1);
+            }
+            var strategy = collect ? collectPlaylists : firstValid;
+            return strategy(hosts, function (h) { return request(group, h + path, true, collect ? 6000 : 10000); }, validate).then(function (result) {
+                cleanup();
+                if (s.closed) throw new Error('cancelled');
+                preferred = result.host;
+                return result.value;
+            }, function (e) { cleanup(); throw e; });
+        });
+    }
+    function readManifest(s, entry, format, timeout) {
+        var candidates = mediaCandidates(entry.streams[format], entry.mirrors);
+        function next(i) {
+            if (s.closed) return Promise.reject(new Error('cancelled'));
+            if (i >= candidates.length) return Promise.reject(new Error('Видеосерверы Lift недоступны'));
+            return request(s, candidates[i], false, timeout || 6000).then(function (text) {
+                if (format === 'hls' ? !/^\s*#EXTM3U/.test(text) : !/<MPD[\s>]/.test(text)) throw new Error('invalid manifest');
+                return {url: candidates[i], text: text};
+            }).catch(function () { return next(i + 1); });
+        }
+        return next(0);
+    }
+    function probe(s, entry, format) {
+        return readManifest(s, entry, format).then(function (result) { return result.url; });
+    }
+    function payload(entry, format, movie, url) {
+        var title = entry.season == null ? entry.title : entry.title + ' / S' + entry.season + ' E' + entry.label;
+        var hash = L.Utils.hash(['lift', movie.source || 'tmdb', movie.original_name || movie.name ? 'tv' : 'movie', movie.id || entry.key, entry.season, entry.episode].join(':'));
+        return {
+            url: url || entry.streams[format], title: escape(title), card: movie,
+            season: entry.season, episode: entry.episode,
+            timeline: L.Timeline.view(hash, L.Timeline.link ? L.Timeline.link(movie, entry.season, entry.episode) : undefined),
+            subtitles: entry.subtitles.map(function (sub) { return {url: sub.url, label: escape(sub.label)}; }),
+            translate: {tracks: entry.tracks.map(function (track) { return {name: escape(track.name)}; })}
+        };
+    }
+    var formatLabels = {hls: 'HLS', dash_vp9: 'DASH / VP9', dash_av1: 'DASH / AV1'};
+    function Component(object) {
+        var self = this, movie = object.movie, explorer = new L.Explorer(object);
+        var scroll = new L.Scroll({mask: true, over: true}), filter = new L.Filter(object);
+        var all = [], matches = [], rows = [], last, job, timer, busy = false, stopped = false, destroyed = false, reload = false;
+        var query = object.search, selectedId, manualSearch = false;
+        var infoSession, infoCache = {};
+        var cardKey = [movie.source || 'tmdb', movie.original_name || movie.name ? 'tv' : 'movie', movie.id || query].join(':');
+        var choices = L.Storage.get('lift_choices_v3', {});
+        if (!choices || typeof choices !== 'object' || Array.isArray(choices)) choices = {};
+        var saved = choices[cardKey] || {}, season = saved.season, format = saved.format || 'dash_av1', lastKey = saved.last;
+        if (/^\d+$/.test(String(saved.id))) selectedId = saved.id;
+        function current() { return !destroyed && !stopped && L.Activity.active().activity === self.activity; }
+        function live(s) { return current() && job === s && !s.closed; }
+        function save() {
+            choices[cardKey] = {id: selectedId, season: season, format: format, last: lastKey};
+            var keys = Object.keys(choices);
+            while (keys.length > 200) delete choices[keys.shift()];
+            L.Storage.set('lift_choices_v3', choices);
+        }
+        function begin() {
+            if (job) job.abort();
+            job = session(); busy = true;
+            self.activity.loader(true);
+            return job;
+        }
+        function finish() { busy = false; self.activity.loader(false); }
+        function clear() {
+            if (infoSession) infoSession.abort();
+            scroll.clear(); rows = []; last = null;
+        }
+        function row(title, detail, action, key) {
+            var node = root.$('<div class="online selector"><div class="online__body"><div class="online__title"></div><div class="online__quality"></div></div></div>');
+            node.find('.online__title').text(title);
+            node.find('.online__quality').text(detail || '');
+            if (key != null) node.attr('data-lift-entry', key);
+            node.on('hover:enter', action);
+            node.on('hover:focus', function () {
+                last = node[0];
+                if (key != null) { lastKey = key; save(); }
+                scroll.update(node, true);
+            });
+            scroll.append(node); rows.push(node);
+            if (key != null && String(key) === String(lastKey)) last = node[0];
+            return node;
+        }
+        function message(text, retry) {
+            clear();
+            row(text, 'Нажмите, чтобы повторить поиск', retry || self.search);
+            self.activate();
+        }
+        function error(s, err, retry) {
+            if (!live(s)) return;
+            finish();
+            message(err.message || 'Не удалось загрузить Lift', retry);
+        }
+        function updateFilters() {
+            var seasons = unique(all.map(function (e) { return e.season; }));
+            if (seasons.indexOf(season) < 0) season = seasons[0];
+            var available = unique([].concat.apply([], all.filter(function (e) { return e.season === season; }).map(function (e) { return Object.keys(e.streams); })));
+            if (available.indexOf(format) < 0) {
+                var fallbackOrder = DASH_FORMATS.concat(['hls']);
+                format = fallbackOrder.filter(function (f) { return available.indexOf(f) >= 0; })[0] || available[0];
+            }
+            filter.set('sort', available.map(function (f) { return {title: formatLabels[f], format: f, selected: f === format}; }));
+            filter.chosen('sort', format ? [formatLabels[format]] : []);
+            filter.set('filter', seasons.length && seasons[0] != null ? seasons.map(function (n) {
+                return {title: 'Сезон ' + n, stype: 'season', season: n, selected: n === season};
+            }) : []);
+            filter.chosen('filter', season == null ? [] : ['Сезон ' + season]);
+        }
+        function drawEntries() {
+            clear(); updateFilters();
+            var s = infoSession = session(), tasks = [], renderingFormat = format, running = 0;
+            function valid() { return !s.closed && infoSession === s && current(); }
+            all.filter(function (e) { return e.season === season && e.streams[format]; }).forEach(function (entry) {
+                var play = payload(entry, format, movie);
+                var details = [Number(play.timeline.percent) >= 90 ? 'Просмотрено' : '',
+                    entry.season == null ? '' : entry.title, formatLabels[format]];
+                var voices = entry.tracks.map(function (t) { return t.name; }).join(' / ');
+                function detail(info) { return details.concat([metadataLabel(info), voices]).filter(Boolean).join(' · '); }
+                var key = renderingFormat + ':' + entry.streams[renderingFormat];
+                var cached = Object.prototype.hasOwnProperty.call(infoCache, key);
+                var node = row(entry.season == null ? entry.title : 'Серия ' + entry.label, detail(cached ? infoCache[key] : null),
+                    function () { self.play(entry); }, entry.key || entry.season + ':' + entry.episode);
+                if (L.Timeline.render) node.append(L.Timeline.render(play.timeline));
+                if (!cached) tasks.push(function () {
+                    return readManifest(s, entry, renderingFormat, 4000).then(function (manifest) {
+                        if (!valid()) return;
+                        var info = manifestMetadata(manifest.text, renderingFormat);
+                        infoCache[key] = info;
+                        node.find('.online__quality').text(detail(info));
+                    }).catch(function () { /* Metadata is optional; playback stays available. */ });
+                });
+            });
+            function pump() {
+                if (!valid()) return;
+                while (running < 2 && tasks.length) {
+                    running++;
+                    tasks.shift()().then(function () { running--; pump(); });
+                }
+            }
+            save(); self.activate(); pump();
+        }
+        function drawMatches() {
+            clear(); filter.set('sort', []); filter.set('filter', []);
+            matches.forEach(function (item) {
+                row(item.name, [item.year, item.origin_name, item.quality].filter(Boolean).join(' · '), function () {
+                    selectedId = item.id; lastKey = null; save(); self.load();
+                }).attr('data-lift-result', item.id);
+            });
+            self.activate();
+        }
+        this.search = function (value) {
+            if (typeof value === 'string' && value.trim()) { query = value.trim(); manualSearch = true; }
+            all = []; selectedId = null; lastKey = null; save();
+            clear(); filter.set('sort', []); filter.set('filter', []);
+            var s = begin();
+            function find(title) { return api(s, '/search?q=' + encodeURIComponent(title), searchItems); }
+            find(query).then(function (items) {
+                if (!live(s)) return [];
+                var original = movie.original_title || movie.original_name;
+                if (manualSearch || matchMovie(items, movie) || !original || normalizeTitle(original) === normalizeTitle(query)) return items;
+                return find(original).then(function (extra) {
+                    var ids = {};
+                    return items.concat(extra).filter(function (item) {
+                        if (ids[item.id]) return false;
+                        ids[item.id] = true; return true;
+                    });
+                }).catch(function () { return items; });
+            }).then(function (items) {
+                if (!live(s)) return;
+                finish(); matches = items;
+                var exact = manualSearch ? null : matchMovie(items, movie);
+                if (exact) { selectedId = exact.id; save(); self.load(); }
+                else if (!items.length) message('В Lift ничего не найдено');
+                else drawMatches();
+            }).catch(function (err) { error(s, err); });
+        };
+        this.load = function () {
+            clear(); var s = begin();
+            api(s, '/playlist?id=' + encodeURIComponent(selectedId), entries, true).then(function (items) {
+                if (!live(s)) return;
+                finish(); all = items; drawEntries();
+            }).catch(function (err) { error(s, err, self.load); });
+        };
+        this.play = function (entry) {
+            if (busy || !current()) return;
+            if (infoSession) infoSession.abort();
+            lastKey = entry.key || entry.season + ':' + entry.episode; save();
+            var s = begin(), chosenFormat = format;
+            probe(s, entry, chosenFormat).then(function (url) {
+                if (!live(s)) return;
+                finish();
+                var first = payload(entry, chosenFormat, movie, url);
+                var list = all.filter(function (e) { return e.season === entry.season && e.streams[chosenFormat]; }).map(function (e) {
+                    return payload(e, chosenFormat, movie, e === entry ? url : undefined);
+                });
+                if (movie.id) L.Favorite.add('history', movie, 100);
+                if (list.length > 1) first.playlist = list;
+                L.Player.play(first); L.Player.playlist(list);
+            }).catch(function (err) {
+                if (!live(s)) return;
+                finish(); L.Noty.show(escape(err.message)); drawEntries();
+            });
+        };
+        this.create = function () {
+            scroll.body().addClass('torrent-list');
+            explorer.appendHead(filter.render()); explorer.appendFiles(scroll.render());
+            scroll.minus(explorer.render().find('.explorer__files-head'));
+            filter.render().find('.filter--sort span').text('Формат');
+            filter.render().find('.filter--filter span').text('Сезон');
+            filter.render().find('.filter--filter').off('hover:enter').on('hover:enter', function () {
+                filter.show('Сезон', 'filter');
+            });
+            filter.render().find('.filter--search span').text('Поиск Lift');
+            filter.onSearch = self.search;
+            filter.onBack = function () { self.start(); };
+            filter.onSelect = function (type, a, b) {
+                if (job) job.abort(); finish();
+                if (type === 'sort') format = a.format;
+                else if (a.stype === 'season') { season = a.season; lastKey = null; }
+                drawEntries();
+                // Restore the screen controller after the native selector finishes closing.
+                clearTimeout(timer);
+                timer = setTimeout(function () { if (current()) { L.Select.hide(); self.start(); } }, 0);
+            };
+            if (selectedId) self.load(); else self.search();
+            return self.render();
+        };
+        this.activate = function () {
+            if (!current()) return;
+            L.Controller.add('content', {
+                toggle: function () {
+                    L.Controller.collectionSet(explorer.render());
+                    L.Controller.collectionFocus(last || (rows[0] && rows[0][0]) || false, explorer.render());
+                },
+                up: function () { if (root.Navigator.canmove('up')) root.Navigator.move('up'); else L.Controller.toggle('head'); },
+                down: function () { root.Navigator.move('down'); },
+                left: function () { if (root.Navigator.canmove('left')) root.Navigator.move('left'); else L.Controller.toggle('menu'); },
+                right: function () { root.Navigator.move('right'); },
+                back: self.back
+            });
+            L.Controller.toggle('content');
+        };
+        this.start = function () {
+            if (destroyed) return;
+            stopped = false;
+            if (reload) { reload = false; if (selectedId) self.load(); else self.search(); }
+            else if (all.length && !busy) drawEntries();
+            else self.activate();
+        };
+        this.render = function () { return explorer.render(); };
+        this.back = function () { self.stop(); L.Activity.backward(); };
+        this.pause = function () { self.stop(); };
+        this.stop = function () {
+            stopped = true; reload = reload || busy; busy = false;
+            clearTimeout(timer);
+            if (job) job.abort();
+            if (infoSession) infoSession.abort();
+        };
+        this.destroy = function () {
+            self.stop(); destroyed = true;
+            filter.destroy(); scroll.destroy(); explorer.destroy();
+        };
+    }
+    function open(movie) {
+        var title = String(movie.title || movie.name || movie.original_title || movie.original_name || '').trim();
+        if (!title) { L.Noty.show('У карточки нет названия'); return; }
+        L.Activity.push({url: '', title: 'Lift', component: 'lift', movie: movie,
+            search: title, search_one: title, search_two: movie.original_title || movie.original_name || '', page: 1});
+    }
+    function install() {
+        if (installed) return;
+        installed = true;
+        L.Component.add('lift', Component);
+        L.Listener.follow('full', function (event) {
+            if (event.type !== 'complite' || !event.data || !event.data.movie) return;
+            var render = event.object.activity.render();
+            if (render.find('.view--lift').length) return;
+            var button = root.$('<div class="full-start__button selector view--lift"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="currentColor"/></svg><span>Lift</span></div>');
+            button.on('hover:enter', function () { open(event.data.movie); });
+            var sources = render.find('.buttons--container').first();
+            if (sources.length) sources.append(button);
+            else render.find('.view--torrent').first().after(button);
+        });
+        root.LampaLift = {version: '0.2.4', open: open};
+    }
+    var tries = 0;
+    function boot() {
+        L = root.Lampa;
+        if (!L || !L.Listener || !root.$) {
+            if (++tries < 300) setTimeout(boot, 100);
+            else root.lampa_lift_plugin = false;
+            return;
+        }
+        if (root.appready) install();
+        else L.Listener.follow('app', function (e) { if (e.type === 'ready' || e.type === 'start') install(); });
+    }
+    boot();
+}(typeof window !== 'undefined' ? window : globalThis));
