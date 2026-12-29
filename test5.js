@@ -1,4 +1,4 @@
-/* Lift for Lampa v0.2.8 (UA first + gold highlight + fast launch menu, local Lampa history only). Standalone script; no remote code or native bridge required. */
+/* Lift for Lampa v0.2.9 (UA first + gold highlight + fast launch menu + copyable logs, local Lampa history only). Standalone script; no remote code or native bridge required. */
 (function (root) {
     'use strict';
 
@@ -230,9 +230,56 @@
     root.lampa_lift_plugin = true;
 
     var L, discoveryCache, preferred = '', installed = false;
+    var logs = [];
     var ICON = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M10 9.5v5l4-2.5z" fill="currentColor"></path></svg>';
     var formatLabels = { hls: 'HLS', dash_vp9: 'DASH / VP9', dash_av1: 'DASH / AV1' };
     var formatOrder = ['hls', 'dash_vp9', 'dash_av1'];
+
+    function recordLog(tag, data) {
+        var line = '[' + new Date().toISOString() + '] ' + tag + ' ' + JSON.stringify(data);
+        logs.push(line);
+        if (logs.length > 20) logs.shift();
+        try { console.log(tag, data); } catch (_) {}
+    }
+
+    function copyText(text, callback) {
+        var done = function (ok, mode) {
+            if (typeof callback === 'function') callback(ok, mode);
+        };
+        try {
+            if (root.navigator && root.navigator.clipboard && typeof root.navigator.clipboard.writeText === 'function') {
+                root.navigator.clipboard.writeText(text).then(
+                    function () { done(true, 'clipboard'); },
+                    function () { fallbackCopy(text, done); }
+                );
+                return;
+            }
+        } catch (_) {}
+        fallbackCopy(text, done);
+    }
+
+    function fallbackCopy(text, done) {
+        try {
+            var ta = root.document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            (root.document.body || root.document.documentElement).appendChild(ta);
+            ta.select();
+            var ok = false;
+            try { ok = Boolean(root.document.execCommand && root.document.execCommand('copy')); } catch (_) {}
+            ta.parentNode.removeChild(ta);
+            if (ok) return done(true, 'execCommand');
+        } catch (_) {}
+        try {
+            if (typeof root.prompt === 'function') {
+                root.prompt('Скопіюйте лог Lift:', text);
+                return done(true, 'prompt');
+            }
+        } catch (_) {}
+        done(false, 'none');
+    }
 
     function injectGoldStyle() {
         if (root.document.getElementById('lift-ua-gold-style')) return;
@@ -599,12 +646,28 @@
                 });
             }
 
+            menuItems.push({
+                title: 'Копіювати лог Lift',
+                subtitle: logs.length ? 'Записів у буфері: ' + logs.length : 'Логів ще немає',
+                copyLog: true
+            });
+
             L.Select.show({
                 title: entry.title || 'Вибір якості та дубляжу',
                 items: menuItems,
                 onSelect: function (choice) {
                     L.Select.hide();
                     if (!choice) return;
+                    if (choice.copyLog) {
+                        var text = logs.join('\n') || 'Логів Lift поки немає';
+                        copyText(text, function (ok, mode) {
+                            if (L.Noty && L.Noty.show) {
+                                L.Noty.show(ok ? ('Лог скопійовано (' + mode + ')') : 'Не вдалося скопіювати лог');
+                            }
+                        });
+                        self.activate();
+                        return;
+                    }
                     if (choice.auto) {
                         resolveBestFormat(entry, function (bestFmt) {
                             format = bestFmt;
@@ -760,11 +823,19 @@
                     return payload(e, chosenFormat, movie, e === entry ? url : undefined, chosenTrack);
                 });
                 if (list.length > 1) first.playlist = list;
+                recordLog('[Lift play]', {
+                    trackIndex: chosenTrack,
+                    voice: first.voice,
+                    format: chosenFormat,
+                    manifest: url,
+                    tracks: entry.tracks.map(function (t, i) { return i + ': ' + t.name; })
+                });
                 L.Player.play(first);
                 L.Player.playlist(list);
             }).catch(function (err) {
                 if (!live(s)) return;
                 finish();
+                recordLog('[Lift play error]', { message: err && err.message });
                 L.Noty.show(escape(err.message));
                 drawEntries();
             });
@@ -878,7 +949,7 @@
             if (L.Manifest) {
                 L.Manifest.plugins = {
                     type: 'video',
-                    version: '0.2.8',
+                    version: '0.2.9',
                     name: 'Lift Lite',
                     description: 'Перегляд через Lift',
                     onContextMenu: function () { return { name: 'Lift', description: 'lift' }; },
@@ -887,7 +958,12 @@
             }
         } catch (_) {}
 
-        root.LampaLift = { version: '0.2.8', open: open };
+        root.LampaLift = {
+            version: '0.2.9',
+            open: open,
+            logs: logs,
+            copyLogs: function (cb) { copyText(logs.join('\n'), cb); }
+        };
     }
 
     var tries = 0;
