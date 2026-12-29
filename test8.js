@@ -298,7 +298,7 @@
             season: entry.season, episode: entry.episode,
             timeline: L.Timeline.view(hash, L.Timeline.link ? L.Timeline.link(movie, entry.season, entry.episode) : undefined),
             subtitles: entry.subtitles.map(function (sub) { return {url: sub.url, label: escape(sub.label)}; }),
-            translate: {tracks: entry.tracks.map(function (track) { return {name: escape(markUkrainianVoice(track.name)); }; })}
+            translate: {tracks: entry.tracks.map(function (track) { return {name: escape(markUkrainianVoice(track.name))}; })}
         };
     }
     var formatLabels = {hls: 'HLS', dash_vp9: 'DASH / VP9', dash_av1: 'DASH / AV1'};
